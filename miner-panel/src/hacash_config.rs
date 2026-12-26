@@ -61,20 +61,17 @@ pub fn validate_wallet(wallet: &str) -> Result<(), String> {
     if trimmed.is_empty() {
         return Err("empty".to_string());
     }
-    Address::from_readable(trimmed).map_err(|e| e.to_string())?;
+    // Both reward types require a version-0 receiving address. The internal
+    // PRIVAKEY tag refers to the address type, never to secret key material.
+    let address = Address::from_readable(trimmed).map_err(|_| "invalid".to_string())?;
+    if !address.is_privakey() || address.is_privakey_unknown() {
+        return Err("invalid".to_string());
+    }
     Ok(())
 }
 
 pub fn validate_hacd_wallet(wallet: &str) -> Result<(), String> {
-    let trimmed = wallet.trim();
-    if trimmed.is_empty() {
-        return Err("empty".to_string());
-    }
-    let address = Address::from_readable(trimmed).map_err(|e| e.to_string())?;
-    if !address.is_privakey() {
-        return Err("HACD rewards require a PRIVAKEY address".to_string());
-    }
-    Ok(())
+    validate_wallet(wallet)
 }
 
 /// The password every Hacash tutorial uses. Its private key is public, so any
@@ -494,6 +491,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reward_requires_a_public_user_address_and_never_echoes_bad_input() {
+        let public = Address::create_privakey([42; 20]).to_readable();
+        let script = Address::create_scriptmh([42; 20]).to_readable();
+        assert!(public.starts_with('1'));
+        assert!(script.starts_with('3'));
+        for validate in [validate_wallet, validate_hacd_wallet] {
+            assert!(validate(&public).is_ok());
+            assert!(validate(&script).is_err());
+            assert!(validate(&Address::zero().to_readable()).is_err());
+            assert_eq!(validate(&"a".repeat(64)).unwrap_err(), "invalid");
+            assert_eq!(validate("  ").unwrap_err(), "empty");
+        }
+    }
+
+    #[test]
+    fn reward_instructions_match_the_accepted_prefix_in_every_language() {
+        for lang in crate::i18n::Lang::ALL {
+            let t = crate::i18n::strings(lang);
+            for line in [t.hacd_wallet_hint, t.help_hacd_step2, t.wallet_hint] {
+                assert!(line.contains('1'), "{line}");
+                assert!(!line.contains("3x") && !line.contains("PRIVAKEY"), "{line}");
+            }
+            for section in crate::help_options::option_reference(lang) {
+                for line in section.lines {
+                    assert!(!line.contains("3x") && !line.contains("PRIVAKEY"), "{line}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn upsert_existing_section() {
         let input = "[node]\nlisten = 3033\n\n[miner]\nenable = true\nreward = old\n";
         let out = upsert_miner_reward(input, "1NewWalletAddr");
@@ -503,9 +531,10 @@ mod tests {
 
     #[test]
     fn upsert_new_section() {
-        let out = upsert_miner_reward("", "3xHYiddmZUtgY92pq7gGDoyHiGE7K47b4X");
+        let address = Address::create_privakey([42; 20]).to_readable();
+        let out = upsert_miner_reward("", &address);
         assert!(out.contains("[miner]"));
-        assert!(out.contains("reward = 3xHYiddmZUtgY92pq7gGDoyHiGE7K47b4X"));
+        assert!(out.contains(&format!("reward = {address}")));
     }
 
     #[test]

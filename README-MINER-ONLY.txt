@@ -25,13 +25,16 @@ QUICK START
 2. Run SETUP-MINER.bat
 3. Open miner-panel.exe and choose:
    - HAC: OpenCL GPU is detected automatically; Auto Tune is available.
+   - HAC on CPU: select No GPU and at least one CPU thread.
    - HACD: CPU/full-node mining; choose CPU threads (OpenCL is not used).
-4. Enter the reward wallet and press Start.
+4. Enter your public reward address starting with 1. Never enter a private
+   key. Check your settings before pressing Start.
 
 INCLUDED
 --------
   miner-panel.exe  GUI
   poworker.exe     HAC miner
+  poworker-cpu.exe HAC CPU worker without OpenCL, using poworker.config.ini
   diaworker.exe    HACD miner
   list_opencl.exe  GPU device list
   diagnose_opencl.exe  GPU diagnostics and automatic selection

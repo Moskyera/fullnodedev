@@ -363,11 +363,7 @@ impl MinerApp {
         dashboard::card_head(ui, l.help_paths_title, l.help_paths_sub, |_ui| {});
         ui.add_space(13.0);
         path_line(ui, t.help_work_dir_prefix, &readable_path(&self.work_dir));
-        let worker = if self.mining_kind == MiningKind::Hacd {
-            readable_path(&self.diaworker_path)
-        } else {
-            readable_path(&self.poworker_path)
-        };
+        let worker = readable_path(self.worker_exe());
         path_line(ui, t.help_miner_prefix, &worker);
         let config = if self.mining_kind == MiningKind::Hacd {
             &self.dia_config_path

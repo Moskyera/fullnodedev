@@ -230,10 +230,7 @@ impl MinerApp {
         if self.restart_attempts < MAX_RESTART_ATTEMPTS {
             self.restart_attempts += 1;
             let delay = Duration::from_secs(3 * self.restart_attempts as u64);
-            let worker = match self.mining_kind {
-                MiningKind::Hac => self.poworker_path.clone(),
-                MiningKind::Hacd => self.diaworker_path.clone(),
-            };
+            let worker = self.worker_exe().to_path_buf();
             self.restart_worker = Some((worker, Instant::now() + delay));
             self.status_msg = format!(
                 "{}: {}. Automatic retry {}/{} in {}s.",

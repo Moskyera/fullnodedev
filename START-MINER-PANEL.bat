@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableDelayedExpansion
-title HAC OpenCL Miner
+title HAC Miner
 cd /d "%~dp0"
 
 set "MISSING=0"

@@ -40,12 +40,15 @@ checksum is **not** proof the file is genuine; the attestation is.
 | Genuine (tamper) | `gh attestation verify <file>.zip --repo <owner>/<repo>` | `gh attestation verify <file>.tar.gz --repo <owner>/<repo>` |
 | Corruption only | `Get-FileHash <file>.zip -Algorithm SHA256` | `sha256sum -c <file>.tar.gz.sha256` |
 
-### HAC OpenCL / CUDA + HACD CPU mining
+### HAC CPU / OpenCL / CUDA + HACD CPU mining
 
 | Coin | Worker | Backend |
 |------|--------|---------|
 | **HAC** | `poworker` | OpenCL (AMD/NVIDIA/Intel) and/or **CUDA** (NVIDIA) |
+| **HAC** | `poworker-cpu` | CPU only, without OpenCL. Choose **No GPU** and at least one thread in the panel. |
 | **HACD** | `diaworker` | CPU only (no OpenCL/CUDA) |
+
+Use your own public receiving address starting with `1` for mining rewards. Never enter a private key in the reward field.
 
 - **HACD nonce rate jumps, and the "best so far" string gets weaker. Both are expected.**
   `diaworker` now runs the sha3-only half of the difficulty check *before* the 17+

@@ -210,9 +210,22 @@ pub fn load_panel_ini(path: &Path) -> LoadedPanelIni {
     };
     let gpu = section_map(&content, "gpu");
     let eff = section_map(&content, "efficiency");
+    let use_cuda = gpu
+        .get("use_cuda")
+        .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"));
+    // A hand-edited CPU config may still contain the original GPU profile.
+    // CUDA configurations also have OpenCL off, so check both flags.
+    let cpu_only = use_cuda != Some(true)
+        && gpu
+            .get("use_opencl")
+            .is_some_and(|v| matches!(v.to_lowercase().as_str(), "false" | "0" | "no"));
     LoadedPanelIni {
         supervene: root_value(&content, "supervene").and_then(|v| parse_u32(&v)),
-        gpu_slug: gpu.get("gpu_slug").cloned(),
+        gpu_slug: if cpu_only {
+            Some("none".to_string())
+        } else {
+            gpu.get("gpu_slug").cloned()
+        },
         gpu_profile: gpu.get("gpu_profile").cloned(),
         work_groups: gpu.get("work_groups").and_then(|v| parse_u32(v)),
         unit_size: gpu.get("unit_size").and_then(|v| parse_u32(v)),
@@ -230,9 +243,7 @@ pub fn load_panel_ini(path: &Path) -> LoadedPanelIni {
             .get("pause_if_unprofitable")
             .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes")),
         benchmark_seconds: eff.get("benchmark_seconds").and_then(|v| parse_u32(v)),
-        use_cuda: gpu
-            .get("use_cuda")
-            .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes")),
+        use_cuda,
     }
 }
 
@@ -537,7 +548,7 @@ debug = 0
             s,
             (wg / 2).max(1),
             s.gpu.watts,
-            s.max_temp_c,
+            if cpu_only { 0 } else { s.max_temp_c },
             supervene,
             // A GPU rig has something to rebalance against; a CPU-only HAC rig
             // does not, for the same reason HACD does not.
@@ -899,6 +910,36 @@ mod write_tuning_tests {
         let _ = std::fs::remove_file(path);
         assert!(raw.contains("pool_worker ="));
         assert!(!raw.contains("pool_worker = 1"));
+    }
+
+    #[test]
+    fn cpu_only_hac_roundtrips_without_reenabling_a_gpu() {
+        let path =
+            std::env::temp_dir().join(format!("hacash-panel-cpu-{}.ini", std::process::id()));
+        std::fs::write(
+            &path,
+            "supervene = 2\n[gpu]\nuse_opencl = false\nuse_cuda = false\ngpu_slug = rx9070xt\n",
+        )
+        .unwrap();
+        assert_eq!(load_panel_ini(&path).gpu_slug.as_deref(), Some("none"));
+        let gpu = gpu_presets()
+            .into_iter()
+            .find(|g| g.slug == "none")
+            .unwrap();
+        let mut settings = panel_with_wg(&gpu, 64, 64);
+        settings.cpu.supervene = 2;
+        settings.use_cuda = true; // stale selection from a previous NVIDIA preset
+        settings.max_temp_c = 75;
+        write_poworker_config(&path, &settings).unwrap();
+        let loaded = load_panel_ini(&path);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(loaded.gpu_slug.as_deref(), Some("none"));
+        assert_eq!(loaded.supervene, Some(2));
+        assert_eq!(loaded.max_temp_c, Some(0));
+        assert_eq!(loaded.use_cuda, Some(false));
+        assert!(raw.contains("use_opencl = false"));
+        assert!(raw.contains("cpu_assist = false"));
     }
 
     #[test]

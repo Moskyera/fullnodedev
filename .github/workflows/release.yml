@@ -60,7 +60,7 @@ jobs:
         run: cargo build --locked --release --features ocl --bin poworker --bin list_opencl --bin diagnose_opencl
 
       - name: Build CPU-only HACD worker and fullnode
-        run: cargo build --locked --release --bin hacash --bin diaworker
+        run: cargo build --locked --release --bin hacash --bin diaworker --bin poworker-cpu
 
       - name: Verify Windows HACD binaries are CPU-only
         shell: pwsh
@@ -95,7 +95,7 @@ jobs:
             throw "dumpbin.exe not found. HACD must be proven CPU-only before release, so this build stops rather than shipping unverified binaries."
           }
           Write-Host "using $($dumpbin.FullName)"
-          foreach ($binary in @("hacash.exe", "diaworker.exe")) {
+          foreach ($binary in @("hacash.exe", "diaworker.exe", "poworker-cpu.exe")) {
             $binaryPath = Join-Path "$env:GITHUB_WORKSPACE\target\release" $binary
             $dependencies = (& $dumpbin.FullName /DEPENDENTS $binaryPath | Out-String)
             if ($LASTEXITCODE -ne 0) { throw "dumpbin failed for $binary" }
@@ -169,7 +169,7 @@ jobs:
             if ($roots.Count -ne 1) { throw "$($zip.Name) must contain one package root" }
             $stage = $roots[0].FullName
             $required = @(
-              "poworker.exe", "diaworker.exe", "list_opencl.exe", "diagnose_opencl.exe",
+              "poworker.exe", "poworker-cpu.exe", "diaworker.exe", "list_opencl.exe", "diagnose_opencl.exe",
               "miner-panel.exe", "poworker.amd.ini.example", "diaworker.amd.ini.example",
               "PRESETS-INDEX.txt", "START-MINER-PANEL.bat", "LIST-OPENCL.bat", "VERSION.txt"
             )
@@ -191,6 +191,9 @@ jobs:
               $presetCount = @(Get-ChildItem -LiteralPath $presetPath -Filter "*.ini" -File).Count
               if ($presetCount -ne 23) { throw "$($zip.Name) has $presetCount $kind presets" }
             }
+            $env:HACASH_TEST_WORKER = Join-Path $stage "poworker-cpu.exe"
+            cargo test --locked -p app --test packaged_worker -- --ignored
+            if ($LASTEXITCODE) { throw "Loopback worker check failed for $($zip.Name)" }
           }
 
       - name: Upload Windows artifacts
@@ -234,7 +237,7 @@ jobs:
         run: |
           cargo build --locked --release --features ocl \
             --bin poworker --bin list_opencl --bin diagnose_opencl
-          cargo build --locked --release --bin hacash --bin diaworker
+          cargo build --locked --release --bin hacash --bin diaworker --bin poworker-cpu
 
       - name: Build and test miner panel, public pool and payout pool
         run: |
@@ -257,14 +260,14 @@ jobs:
 
       - name: Verify linked Linux libraries
         run: |
-          for binary in hacash poworker diaworker list_opencl diagnose_opencl miner-panel; do
+          for binary in hacash poworker poworker-cpu diaworker list_opencl diagnose_opencl miner-panel; do
             test -x "target/release/$binary"
             if ldd "target/release/$binary" | grep -q 'not found'; then
               ldd "target/release/$binary"
               exit 1
             fi
           done
-          for binary in hacash diaworker; do
+          for binary in hacash diaworker poworker-cpu; do
             if ldd "target/release/$binary" | grep -qi opencl; then
               echo "$binary must not depend on libOpenCL"
               exit 1
@@ -299,6 +302,12 @@ jobs:
           test "${#archives[@]}" -eq 2
           for archive in "${archives[@]}"; do
             tar -tzf "$archive" >/dev/null
+            scratch=$(mktemp -d)
+            tar -xzf "$archive" -C "$scratch"
+            workers=("$scratch"/*/poworker-cpu)
+            test "${#workers[@]}" -eq 1
+            test -x "${workers[0]}"
+            HACASH_TEST_WORKER="${workers[0]}" cargo test --locked -p app --test packaged_worker -- --ignored
           done
           (cd dist && sha256sum -c ./*.tar.gz.sha256)
 
@@ -322,7 +331,7 @@ jobs:
           dia_presets=("$full"/presets/diaworker/*.ini)
           test "${#pow_presets[@]}" -eq 23
           test "${#dia_presets[@]}" -eq 23
-          grep -Fxq 'reward = YOUR_HACD_PRIVAKEY_3x' "$full/hacash.config.ini.example"
+          cmp mainnet-configs/hacash.config.mainnet.ini "$full/hacash.config.ini.example"
 
           HACASH_SETUP_NO_LAUNCH=1 bash "$full/SETUP-LINUX.sh" --no-launch </dev/null
           HACASH_SETUP_NO_LAUNCH=1 bash "$only/SETUP-LINUX.sh" --no-launch </dev/null
@@ -462,7 +471,11 @@ jobs:
             and compare with `<file>.zip.sha256`.
             Corruption check, Linux: `sha256sum -c <file>.tar.gz.sha256`.
 
-            HAC uses OpenCL GPU mining and supports automatic GPU detection/Auto Tune.
+            HAC supports OpenCL GPUs and a standalone CPU worker without OpenCL.
+            Both packages include poworker-cpu. Use at least one CPU thread,
+            turn off OpenCL and CUDA and check your reward address before starting.
+            The release tests submit one simulated CPU result from each extracted
+            package to a local fixture. No live mining is performed by these tests.
             Auto Tune supports one selected GPU per poworker config; use separate instances/configs for heterogeneous GPUs.
             HACD is CPU/fullnode mining and does not use OpenCL.
             Miner Fleet combines multiple LAN Windows/Linux panels in one dashboard.

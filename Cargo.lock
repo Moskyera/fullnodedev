@@ -2119,7 +2119,7 @@ dependencies = [
 
 [[package]]
 name = "hacash"
-version = "0.5.11"
+version = "0.5.12"
 dependencies = [
  "app",
  "basis",
@@ -2911,7 +2911,7 @@ checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
 name = "miner-panel"
-version = "0.5.11"
+version = "0.5.12"
 dependencies = [
  "app",
  "eframe",

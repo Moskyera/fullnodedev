@@ -67,6 +67,7 @@ impl MinerApp {
                         }
                     });
                 if self.gpu_idx != gpu_before {
+                    self.auto_select_detected_gpu = false;
                     self.apply_panel_tuning();
                 }
             });
@@ -83,6 +84,9 @@ impl MinerApp {
             });
         });
 
+        if self.gpu_presets[self.gpu_idx].slug == "none" {
+            return;
+        }
         ui.add_space(10.0);
         ui.horizontal_top(|ui| {
             // The backend picker is NVIDIA only: CUDA needs a miner built with

@@ -17,7 +17,7 @@ echo " By Mosky"
 echo "============================================"
 echo
 
-required=(poworker diaworker list_opencl diagnose_opencl miner-panel)
+required=(poworker poworker-cpu diaworker list_opencl diagnose_opencl miner-panel)
 if [[ -f "$SCRIPT_DIR/hacash" ]]; then
   required+=(hacash)
   package_kind="full"
@@ -124,7 +124,7 @@ install_ubuntu_runtime() {
 runtime_help_needed=0
 if ! has_opencl_loader; then
   echo
-  echo "The standard OpenCL loader is missing."
+  echo "The OpenCL loader for GPU mining is missing. CPU mining is still available."
   runtime_help_needed=1
 fi
 if command -v apt-get >/dev/null 2>&1 && find_missing_ubuntu_runtime; then
@@ -158,7 +158,8 @@ else
   echo "[WARNING] No usable OpenCL GPU was found."
   echo "Install the GPU vendor's Linux OpenCL driver, then run SETUP-LINUX.sh again."
   echo "AMD/RX 9000: https://rocm.docs.amd.com/projects/install-on-linux/en/latest/"
-  echo "HACD remains available because it is CPU-only."
+  echo "For CPU-only HAC choose No GPU and at least one CPU thread."
+  echo "The bundled poworker-cpu and HACD diaworker need no OpenCL."
 fi
 
 # Create a convenient desktop launcher beside the application.
@@ -167,7 +168,7 @@ launcher="$SCRIPT_DIR/HAC-Miner-Panel.desktop"
   echo '[Desktop Entry]'
   echo 'Type=Application'
   echo 'Name=HAC Miner Panel'
-  echo 'Comment=Hacash OpenCL miner dashboard'
+  echo 'Comment=Hacash CPU and OpenCL miner dashboard'
   printf 'Exec=bash "%s/START-MINER-PANEL.sh"\n' "$SCRIPT_DIR"
   printf 'Path=%s\n' "$SCRIPT_DIR"
   if [[ -f "$SCRIPT_DIR/hhh.png" ]]; then
@@ -182,8 +183,9 @@ echo
 echo "============================================"
 echo " Setup complete"
 echo "============================================"
-echo "HAC  : OpenCL GPU mining + automatic detection/Auto Tune"
+echo "HAC  : OpenCL GPU with Auto Tune, or No GPU for CPU-only mining"
 echo "HACD : CPU/fullnode mining; OpenCL is not used"
+echo "Use a public reward address starting with 1. Never enter a private key."
 echo "Fleet: enable LAN sharing in Settings on remote miners"
 echo
 

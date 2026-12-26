@@ -86,6 +86,7 @@ foreach ($template in @(Get-ChildItem -LiteralPath $mainnetConfigs -Filter "*.in
 
 $minerOnlyExes = @(
     "poworker.exe",
+    "poworker-cpu.exe",
     "diaworker.exe",
     "list_opencl.exe",
     "diagnose_opencl.exe",

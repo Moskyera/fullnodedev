@@ -446,31 +446,32 @@ impl MinerApp {
         });
 
         ui.add_space(12.0);
-        ui.horizontal_top(|ui| {
-            theme::field_col(ui, col, t.label_max_temp, |ui, _w| {
-                ui.add(
-                    egui::DragValue::new(&mut self.max_temp_c)
-                        .range(0..=95)
-                        .suffix(" °C"),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(
-                        "0 = off. Thermal protection requires a readable GPU sensor.",
-                    )
-                    .size(11.0)
-                    .color(theme::colors::TEXT_MUTED),
-                );
+        if self.gpu_presets[self.gpu_idx].slug != "none" {
+            ui.horizontal_top(|ui| {
+                theme::field_col(ui, col, t.label_max_temp, |ui, _w| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.max_temp_c)
+                            .range(0..=95)
+                            .suffix(" °C"),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "0 = off. Thermal protection requires a readable GPU sensor.",
+                        )
+                        .size(11.0)
+                        .color(theme::colors::TEXT_MUTED),
+                    );
+                });
+                // Derived, not typed: the worker throttles to half the work groups
+                // when the card gets too hot, and the panel writes that number.
+                theme::field_col(ui, col, t.label_thermal_wg_cap, |ui, w| {
+                    let cap = (self.work_groups / 2).max(1);
+                    theme::readonly_field(ui, w, &cap.to_string(), theme::colors::TEXT_MUTED);
+                });
             });
-            // Derived, not typed: the worker throttles to half the work groups
-            // when the card gets too hot, and the panel writes that number.
-            theme::field_col(ui, col, t.label_thermal_wg_cap, |ui, w| {
-                let cap = (self.work_groups / 2).max(1);
-                theme::readonly_field(ui, w, &cap.to_string(), theme::colors::TEXT_MUTED);
-            });
-        });
-
-        ui.add_space(12.0);
+            ui.add_space(12.0);
+        }
         ui.checkbox(&mut self.pause_unprofitable, t.label_pause_unprofitable);
         ui.add_space(8.0);
         ui.label(
@@ -526,7 +527,7 @@ impl MinerApp {
         ui.add(
             egui::TextEdit::singleline(&mut self.wallet)
                 .desired_width(width)
-                .hint_text("1LCY6uQS3iNGy2mKSmhFVU2dHgBQLf74Fx")
+                .hint_text("1…")
                 .margin(egui::Margin::symmetric(10.0, 8.0)),
         );
         ui.add_space(6.0);
@@ -554,6 +555,56 @@ impl MinerApp {
                 self.mining_kind_cards(ui);
                 if self.mining_kind == MiningKind::Hac {
                     ui.add_space(12.0);
+                    let cpu_only = self.gpu_presets[self.gpu_idx].slug == "none";
+                    let choices = ["GPU", t.no_gpu];
+                    if let Some(selected) = theme::segmented(ui, &choices, usize::from(cpu_only)) {
+                        if selected == 1 && !cpu_only {
+                            if let Some(idx) =
+                                crate::presets::gpu_idx_for_slug(&self.gpu_presets, "none")
+                            {
+                                self.auto_select_detected_gpu = false;
+                                self.gpu_idx = idx;
+                                self.apply_panel_tuning();
+                                if self.cpu_presets[self.cpu_idx].supervene == 0 {
+                                    if let Some(idx) =
+                                        self.cpu_presets.iter().position(|p| p.supervene > 0)
+                                    {
+                                        self.cpu_idx = idx;
+                                    }
+                                }
+                                self.status_msg = "HAC · CPU".into();
+                            }
+                        } else if selected == 0 && cpu_only {
+                            self.request_opencl_probe(OpenClAction::AutoDetect);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    if self.gpu_presets[self.gpu_idx].slug == "none" {
+                        ui.horizontal(|ui| {
+                            ui.label(if self.lang == crate::Lang::El {
+                                "Νήματα CPU"
+                            } else if self.lang == crate::Lang::En {
+                                "CPU threads"
+                            } else {
+                                t.label_cpu
+                            });
+                            egui::ComboBox::from_id_salt("simple_hac_cpu")
+                                .icon(theme::combo_chevron)
+                                .selected_text(self.cpu_presets[self.cpu_idx].supervene.to_string())
+                                .show_ui(ui, |ui| {
+                                    for (i, preset) in self.cpu_presets.iter().enumerate() {
+                                        if preset.supervene > 0 {
+                                            ui.selectable_value(
+                                                &mut self.cpu_idx,
+                                                i,
+                                                preset.supervene.to_string(),
+                                            );
+                                        }
+                                    }
+                                });
+                        });
+                        return;
+                    }
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(t.label_gpu)
@@ -613,20 +664,10 @@ impl MinerApp {
             },
         );
 
-        theme::step_card(
-            ui,
-            3,
-            t.dash_detail_wallet,
-            if self.lang == crate::Lang::El {
-                "Χρησιμοποίησε τη δημόσια διεύθυνση ανταμοιβής σου. Μην εισάγεις ιδιωτικό κλειδί."
-            } else {
-                "Use your public reward address. Never enter a private key here."
-            },
-            |ui| {
-                let w = col_width(ui);
-                self.wallet_field(ui, w);
-            },
-        );
+        theme::step_card(ui, 3, t.dash_detail_wallet, "hacash.config.ini", |ui| {
+            let w = col_width(ui);
+            self.wallet_field(ui, w);
+        });
 
         // HACD diamond mining also needs the bid account password; without it
         // Start would dead-end. Ask for it here instead of hiding it in Advanced.

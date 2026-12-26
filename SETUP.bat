@@ -135,8 +135,11 @@ echo.
 :: --- 6. OpenCL / GPU driver check ---
 echo  Checking OpenCL (GPU drivers)...
 echo  ----------------------------------------
-"%BIN%list_opencl.exe"
-set "OCL_ERR=!ERRORLEVEL!"
+set "OCL_ERR=1"
+if exist "%SystemRoot%\System32\OpenCL.dll" (
+    "%BIN%list_opencl.exe"
+    set "OCL_ERR=!ERRORLEVEL!"
+)
 echo  ----------------------------------------
 if not "!OCL_ERR!"=="0" (
     echo.
@@ -146,7 +149,8 @@ if not "!OCL_ERR!"=="0" (
     echo    AMD  - Adrenalin drivers  https://www.amd.com/en/support
     echo    NVIDIA - Game Ready driver https://www.nvidia.com/drivers
     echo.
-    echo  CPU-only fallback: set use_opencl = false in poworker.config.ini
+    echo  For CPU-only HAC choose No GPU and at least one CPU thread.
+    echo  The bundled poworker-cpu.exe and HACD diaworker.exe need no OpenCL.
     echo.
     set /p "OPEN_DRV=  Open GPU driver download page in browser? [Y/N]: "
     if /i "!OPEN_DRV!"=="Y" start https://www.amd.com/en/support/download/drivers.html
@@ -169,7 +173,8 @@ echo  ============================================
 echo.
 echo   Next steps:
 echo     1. Open miner-panel.exe
-echo     2. Settings - pick CPU/GPU, enter wallet, Save
+echo     2. Settings - pick CPU/GPU and your public reward address starting with 1
+echo        Never enter a private key. Save your changes.
 echo     3. Start mining (panel can auto-start fullnode)
 echo.
 echo   Solo mining needs hacash.exe running with RPC on port 8080.
@@ -243,8 +248,8 @@ exit /b 0
     echo ; Both miners start OFF with no reward address. An address you did not
     echo ; type yourself would be paid every block reward, permanently.
     echo ; To mine HAC: uncomment reward with YOUR OWN address, then set
-    echo ; enable = true in [miner]. Reward addresses are PRIVAKEY addresses,
-    echo ; the ordinary kind, which start with 1 - not with 3.
+    echo ; enable = true in [miner]. For HAC and HACD use your public reward
+    echo ; address starting with 1. Never enter a private key.
     echo ; enable = true with no reward stops the node with a config error.
     echo ; It never picks an address for you.
     echo.
@@ -253,7 +258,7 @@ exit /b 0
     echo listen = 3337
     echo boots = 54.193.49.59:3337, 182.92.163.225:3337, 54.219.80.127:3337
     echo not_find_nodes = false
-    echo fast_sync = true
+    echo fast_sync = false
     echo.
     echo [server]
     echo enable = true
@@ -263,12 +268,12 @@ exit /b 0
     echo.
     echo [miner]
     echo enable = false
-    echo ; reward = YOUR_HAC_PRIVAKEY_1x
+    echo ; reward = YOUR_HAC_PUBLIC_ADDRESS
     echo message = hacashminer
     echo.
     echo [diamondminer]
     echo enable = false
-    echo ; reward = YOUR_HACD_PRIVAKEY_1x
+    echo ; reward = YOUR_HACD_PUBLIC_ADDRESS
     echo ; bid_password = change-me
     echo bid_min = 1
     echo bid_max = 31

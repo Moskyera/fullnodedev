@@ -10,11 +10,7 @@ impl MinerApp {
         let el = self.lang == Lang::El;
         let diamonds = self.mining_kind == MiningKind::Hacd;
         let gpu = !diamonds && self.gpu_presets[self.gpu_idx].slug != "none";
-        let worker = if diamonds {
-            &self.diaworker_path
-        } else {
-            &self.poworker_path
-        };
+        let worker = self.worker_exe();
         let hardware = if gpu {
             self.opencl_status.has_usable_device()
                 && self

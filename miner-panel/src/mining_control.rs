@@ -31,6 +31,22 @@ const RPC_PROBE_INITIAL_DELAY: Duration = Duration::from_millis(250);
 const RPC_PROBE_MAX_DELAY: Duration = Duration::from_secs(1);
 const CHILD_REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The panel writes both GPU flags off exactly when the selected GPU slug is
+/// "none". Keep the original binary for custom builds without the CPU sibling.
+fn select_worker<'a>(
+    kind: MiningKind,
+    gpu_slug: &str,
+    poworker: &'a Path,
+    cpu_worker: &'a Path,
+    diaworker: &'a Path,
+) -> &'a Path {
+    match kind {
+        MiningKind::Hacd => diaworker,
+        MiningKind::Hac if gpu_slug == "none" && cpu_worker.is_file() => cpu_worker,
+        MiningKind::Hac => poworker,
+    }
+}
+
 /// Where a worker writes its rolling log.
 ///
 /// The worker resolves its config from its own executable directory, and
@@ -39,7 +55,13 @@ const CHILD_REAP_TIMEOUT: Duration = Duration::from_secs(2);
 fn worker_log_path(worker_path: &Path) -> Option<PathBuf> {
     let dir = worker_path.parent()?;
     let stem = worker_path.file_stem()?.to_str()?;
-    Some(app::worker_log::log_path(dir, stem))
+    // Both HAC builds use the same poworker.config.ini and poworker.log.
+    let name = if stem == "poworker-cpu" {
+        "poworker"
+    } else {
+        stem
+    };
+    Some(app::worker_log::log_path(dir, name))
 }
 
 pub(super) fn clear_worker_stats(stats: &mut MiningStatsSnapshot, stats_path: &Path) {
@@ -113,6 +135,16 @@ const WORK_PROBE_INTERVAL: Duration = Duration::from_secs(1);
 const WORK_GATE_TIMEOUT: Duration = Duration::from_secs(45);
 
 impl MinerApp {
+    pub(super) fn worker_exe(&self) -> &Path {
+        select_worker(
+            self.mining_kind,
+            self.gpu_presets[self.gpu_idx].slug,
+            &self.poworker_path,
+            &self.cpu_worker_path,
+            &self.diaworker_path,
+        )
+    }
+
     pub(super) fn start_mining(&mut self) {
         if self.mining
             || self.pending_start.is_some()
@@ -159,15 +191,12 @@ impl MinerApp {
             return;
         }
 
-        let worker_path = match self.mining_kind {
-            MiningKind::Hac => self.poworker_path.clone(),
-            MiningKind::Hacd => self.diaworker_path.clone(),
-        };
+        let worker_path = self.worker_exe().to_path_buf();
         let not_found = match self.mining_kind {
             MiningKind::Hac => t.poworker_not_found,
             MiningKind::Hacd => t.diaworker_not_found,
         };
-        if !worker_path.exists() {
+        if !worker_path.is_file() {
             self.status_msg = format!(
                 "{}
 {}",
@@ -742,6 +771,30 @@ mod tests {
     use std::process::Stdio;
 
     const REAPER_CHILD_ENV: &str = "HACASH_PANEL_REAPER_CHILD";
+
+    #[test]
+    fn only_cpu_only_hac_prefers_the_separate_worker_and_shares_the_hac_log() {
+        let cpu = std::env::current_exe().unwrap();
+        let gpu = Path::new("poworker");
+        let dia = Path::new("diaworker");
+        let choose = |kind, slug| select_worker(kind, slug, gpu, &cpu, dia);
+        assert_eq!(choose(MiningKind::Hac, "none"), cpu);
+        assert_eq!(choose(MiningKind::Hac, "rx9070xt"), gpu);
+        assert_eq!(choose(MiningKind::Hac, "rtx4090"), gpu);
+        assert_eq!(choose(MiningKind::Hacd, "none"), dia);
+        assert_eq!(choose(MiningKind::Hacd, "rx9070xt"), dia);
+        let missing = cpu.join("absent");
+        assert_eq!(
+            select_worker(MiningKind::Hac, "none", gpu, &missing, dia),
+            gpu
+        );
+        for path in ["rig/poworker-cpu", "rig/poworker-cpu.exe"] {
+            assert_eq!(
+                worker_log_path(Path::new(path)).unwrap(),
+                Path::new("rig/poworker.log")
+            );
+        }
+    }
 
     #[test]
     fn reaper_child_entrypoint() {

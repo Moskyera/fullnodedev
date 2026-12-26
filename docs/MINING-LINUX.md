@@ -1,4 +1,4 @@
-# Hacash mining on Linux (OpenCL)
+# Hacash mining on Linux (CPU and OpenCL)
 
 The same beginner-friendly panel is supported on 64-bit Linux. Linux releases are
 built and tested on Ubuntu by GitHub Actions even when the maintainer is working
@@ -7,6 +7,10 @@ from Windows.
 ## What uses the GPU?
 
 - **HAC:** OpenCL GPU mining through `poworker`. CUDA is not used.
+- **HAC on CPU:** Select **No GPU** and at least one CPU thread in the panel.
+  The included `poworker-cpu` uses `poworker.config.ini` without OpenCL.
+  For manual use, set a positive `supervene` and disable `use_opencl` and
+  `use_cuda` under `[gpu]` before launching `./poworker-cpu`.
 - **HACD:** CPU/fullnode mining through `diaworker`. OpenCL, GPU presets and GPU
   Auto Tune do not apply to HACD. The HACD worker and fullnode are deliberately
   built without a `libOpenCL` dependency.
@@ -124,7 +128,7 @@ sudo apt install -y \
 # Install Rust stable from https://rustup.rs, then:
 cargo build --release --features ocl \
   --bin poworker --bin list_opencl --bin diagnose_opencl
-cargo build --release --bin hacash --bin diaworker
+cargo build --release --bin hacash --bin diaworker --bin poworker-cpu
 cargo build --release -p miner-panel
 ```
 

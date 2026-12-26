@@ -81,14 +81,18 @@ echo.
 
 echo  Checking OpenCL...
 echo  ----------------------------------------
-"%BIN%list_opencl.exe"
-set "OCL_ERR=!ERRORLEVEL!"
+set "OCL_ERR=1"
+if exist "%SystemRoot%\System32\OpenCL.dll" (
+    "%BIN%list_opencl.exe"
+    set "OCL_ERR=!ERRORLEVEL!"
+)
 echo  ----------------------------------------
 if not "!OCL_ERR!"=="0" (
     echo.
     echo  [WARN] No usable OpenCL GPU was detected.
     echo         Install your GPU vendor's OpenCL driver and run setup again.
-    echo         HACD remains available because it is CPU-only.
+    echo         For CPU-only HAC choose No GPU and at least one CPU thread.
+    echo         The bundled poworker-cpu.exe and HACD diaworker.exe need no OpenCL.
 ) else (
     echo.
     echo  [OK] OpenCL is working.
@@ -96,7 +100,8 @@ if not "!OCL_ERR!"=="0" (
 echo.
 
 echo  Setup complete. Ensure fullnode RPC is at 127.0.0.1:8080
-echo  Then open miner-panel.exe, enter your wallet, and press Start.
+echo  Enter your public reward address starting with 1 in miner-panel.exe.
+echo  Never enter a private key. Check your settings before pressing Start.
 echo  The OpenCL GPU is detected automatically.
 echo.
 set /p "LAUNCH=  Open miner-panel now? [Y/N]: "

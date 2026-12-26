@@ -56,7 +56,7 @@ jobs:
         run: |
           cargo build --locked --release --features ocl \
             --bin poworker --bin list_opencl --bin diagnose_opencl
-          cargo build --locked --release --bin hacash --bin diaworker
+          cargo build --locked --release --bin hacash --bin diaworker --bin poworker-cpu
 
       - name: Run complete app OpenCL tests
         run: cargo test --locked -p app --features ocl
@@ -102,7 +102,7 @@ jobs:
 
       - name: Verify linked Linux libraries
         run: |
-          for binary in hacash poworker diaworker list_opencl diagnose_opencl miner-panel; do
+          for binary in hacash poworker poworker-cpu diaworker list_opencl diagnose_opencl miner-panel; do
             test -x "target/release/$binary"
             if ldd "target/release/$binary" | grep -q 'not found'; then
               ldd "target/release/$binary"
@@ -147,7 +147,7 @@ jobs:
           dia_presets=("$full"/presets/diaworker/*.ini)
           test "${#pow_presets[@]}" -eq 23
           test "${#dia_presets[@]}" -eq 23
-          grep -Fxq 'reward = YOUR_HACD_PRIVAKEY_3x' "$full/hacash.config.ini.example"
+          cmp mainnet-configs/hacash.config.mainnet.ini "$full/hacash.config.ini.example"
           HACASH_SETUP_NO_LAUNCH=1 bash "$full/SETUP-LINUX.sh" --no-launch </dev/null
           test "$(stat -c '%a' "$full/poworker.config.ini")" = 600
           test "$(stat -c '%a' "$full/diaworker.config.ini")" = 600

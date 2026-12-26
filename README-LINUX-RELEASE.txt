@@ -25,9 +25,12 @@ QUICK START
 2. Open a terminal in the extracted folder.
 3. Run: ./SETUP-LINUX.sh
    If the file is not executable, run: bash SETUP-LINUX.sh
-4. Choose your wallet and hardware in the panel, then press Start.
+4. Enter your public reward address starting with 1. Never enter a private
+   key. Check your hardware and settings before pressing Start.
 
-HAC uses an OpenCL GPU. Detection and Auto Tune happen in the panel.
+HAC on GPU uses OpenCL. Detection and Auto Tune happen in the panel.
+HAC on CPU uses poworker-cpu without OpenCL. Select No GPU and at least one
+CPU thread. Both HAC workers read poworker.config.ini.
 HACD is CPU/fullnode mining and never uses OpenCL.
 
 IMPORTANT GPU DRIVER NOTE

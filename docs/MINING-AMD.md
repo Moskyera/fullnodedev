@@ -9,6 +9,7 @@ HACD mining is CPU/fullnode-only and never uses OpenCL.
 | Asset | Worker | Hardware path |
 |-------|--------|---------------|
 | **HAC** (blocks) | `poworker` | OpenCL GPU, with optional CPU assist |
+| **HAC** (blocks) | `poworker-cpu` | CPU only, no OpenCL loader needed |
 | **HACD** (diamonds) | `diaworker` | CPU/fullnode only |
 
 ## Quick start (Linux)
@@ -58,12 +59,16 @@ chmod +x scripts/mining-amd/*.sh
 
 ## Fullnode config
 
+For both reward fields, use your own **public receiving address starting
+with `1`**. Never enter a private key. Replace the placeholders below before
+enabling mining.
+
 ### HAC block rewards
 
 ```ini
 [miner]
 enable = true
-reward = <your legacy address>
+reward = YOUR_HAC_PUBLIC_ADDRESS
 ```
 
 ### HACD diamonds (required for diaworker)
@@ -71,10 +76,11 @@ reward = <your legacy address>
 ```ini
 [diamondminer]
 enable = true
-reward = YOUR_HACD_PRIVAKEY_3x
+reward = YOUR_HACD_PUBLIC_ADDRESS
 ```
 
-The HACD reward value is a private key that starts with `3`. Keep it secret and never paste it into Fleet peers, logs or support messages.
+HACD also requires a separate private `bid_password` for the bidding account.
+See the [mainnet diamond setup](../mainnet-configs/MAINNET-DIAMOND.md) before enabling it.
 
 HACD mining is CPU/fullnode-only. In `diaworker.config.ini`, keep
 `use_opencl = false`. Leave `supervene = 0` and the worker takes every logical
@@ -156,11 +162,19 @@ Every gfx1201 startup runs a Groestl integrity self-test, and every production G
 
 ## HAC CPU-only fallback (Ryzen, no GPU)
 
-Build without `ocl` or set `use_opencl = false`. For HACD leave `supervene = 0`
-and the worker takes every logical CPU but two; `poworker` still needs a number:
+In the panel choose HAC, **No GPU** and at least one CPU thread. The panel
+uses the bundled `poworker-cpu` binary, which runs without OpenCL. Both HAC
+workers use the same `poworker.config.ini` and `poworker.log`.
+
+For manual CPU-only HAC, run `poworker-cpu` after setting a positive thread
+count at the top of `poworker.config.ini` and disabling both GPU backends:
 
 ```ini
 supervene = 8
+
+[gpu]
+use_opencl = false
+use_cuda = false
 ```
 
 ## Troubleshooting
@@ -180,7 +194,7 @@ Build HAC OpenCL tools and HACD/fullnode separately so `hacash` and `diaworker` 
 ```bash
 cargo build --locked --release --features ocl \
   --bin poworker --bin list_opencl --bin diagnose_opencl
-cargo build --locked --release --bin hacash --bin diaworker
+cargo build --locked --release --bin hacash --bin diaworker --bin poworker-cpu
 cargo build --locked --release -p miner-panel
 
 ./target/release/list_opencl

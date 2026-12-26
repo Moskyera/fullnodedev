@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-required=(miner-panel poworker diaworker diagnose_opencl)
+required=(miner-panel poworker poworker-cpu diaworker diagnose_opencl)
 missing=0
 for binary in "${required[@]}"; do
   if [[ ! -f "$SCRIPT_DIR/$binary" ]]; then

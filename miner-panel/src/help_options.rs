@@ -17,6 +17,7 @@ static EN: &[HelpSection] = &[
         title: "miner-panel.exe (Settings tab)",
         lines: &[
             "CPU preset: supervene threads (Ryzen / Intel / CPU-only).",
+            "CPU-only HAC: choose No GPU and at least one CPU thread. No OpenCL is needed.",
             "GPU preset: amd_* / nvidia_* profile + estimated board watts.",
             "Mode: eco (low power), profit (kH/J), max (raw hashrate).",
             "Power cost: €/kWh (or local currency) for daily cost estimate.",
@@ -26,7 +27,7 @@ static EN: &[HelpSection] = &[
             "Benchmark: runs poworker autotune (~90s), writes best profile + work_groups + unit_size to ini.",
             "Mining type: HAC (blocks) or HACD (diamonds + auto-bids).",
             "Connect: HAC: local fullnode or pool RPC. HACD: local or shared LAN fullnode.",
-            "Wallet: HAC: [miner] reward in hacash.config.ini. HACD: PRIVAKEY (3x...) reward.",
+            "HAC and HACD rewards use your public address starting with 1. Never enter a private key.",
             "OpenCL: platform_id + device_id from list_opencl.exe.",
             "HACD bids: bid_password, bid_min / bid_max / bid_step (mei format, e.g. 1 = 1 HAC).",
         ],
@@ -88,7 +89,7 @@ static EN: &[HelpSection] = &[
         title: "hacash.config.ini: [diamondminer] (HACD)",
         lines: &[
             "enable: true for diamond auto-bidding.",
-            "reward: PRIVAKEY address (3x...) for diamond rewards.",
+            "reward: your public HACD address starting with 1. Never enter a private key.",
             "bid_password: wallet password for automatic bids. Must NOT be '123456': \
 that private key is publicly known, so the node refuses it and anyone could take the funds.",
             "bid_min / bid_max / bid_step: bid range in mei (1 = 1 HAC).",
@@ -100,6 +101,7 @@ that private key is publicly known, so the node refuses it and anyone could take
         lines: &[
             "miner-panel.exe: GUI: settings, dashboard, help.",
             "poworker.exe: HAC block miner (reads poworker.config.ini).",
+            "poworker-cpu: CPU-only HAC worker. Shares poworker.config.ini and poworker.log.",
             "diaworker.exe: HACD diamond miner (reads diaworker.config.ini).",
             "list_opencl.exe: list OpenCL platforms/devices and config hints.",
             "hacash.exe / fullnode.exe: Hacash full node (miner RPC + diamond bids).",
@@ -112,6 +114,7 @@ static EL: &[HelpSection] = &[
         title: "miner-panel.exe (καρτέλα Ρυθμίσεις)",
         lines: &[
             "CPU preset: νήματα supervene (Ryzen / Intel / μόνο CPU).",
+            "Για HAC μόνο με CPU επίλεξε Χωρίς GPU και τουλάχιστον ένα νήμα CPU. Δεν χρειάζεται OpenCL.",
             "GPU preset: προφίλ amd_* / nvidia_* + εκτιμώμενα watt πλακέτας.",
             "Mode: eco (χαμηλή κατανάλωση), profit (kH/J), max (μέγιστο hashrate).",
             "Κόστος ρεύματος: €/kWh για εκτίμηση ημερήσιου κόστους.",
@@ -121,7 +124,7 @@ static EL: &[HelpSection] = &[
             "Benchmark: τρέχει autotune στο poworker (~90s), γράφει καλύτερο profile + work_groups + unit_size στο ini.",
             "Τύπος mining: HAC (blocks) ή HACD (diamonds + αυτόματα bids).",
             "Connect: HAC: solo fullnode ή pool RPC. HACD: τοπικό ή κοινό LAN fullnode.",
-            "Wallet: HAC: reward στο [miner] του hacash.config.ini. HACD: PRIVAKEY (3x...).",
+            "Για ανταμοιβές HAC και HACD δώσε τη δημόσια διεύθυνσή σου που αρχίζει με 1. Μην εισάγεις ποτέ ιδιωτικό κλειδί.",
             "OpenCL: platform_id + device_id από list_opencl.exe.",
             "HACD bids: bid_password, bid_min / bid_max / bid_step (μορφή mei, π.χ. 1 = 1 HAC).",
         ],
@@ -183,7 +186,7 @@ static EL: &[HelpSection] = &[
         title: "hacash.config.ini: [diamondminer] (HACD)",
         lines: &[
             "enable: true για αυτόματα diamond bids.",
-            "reward: PRIVAKEY (3x...) για diamond rewards.",
+            "reward: η δημόσια διεύθυνση HACD που αρχίζει με 1. Μην εισάγεις ποτέ ιδιωτικό κλειδί.",
             "bid_password: κωδικός wallet για bids. ΔΕΝ επιτρέπεται '123456': \
 το private key του είναι δημόσιο, ο κόμβος το απορρίπτει και οποιοσδήποτε μπορεί να πάρει τα χρήματα.",
             "bid_min / bid_max / bid_step: εύρος bid σε mei (1 = 1 HAC).",
@@ -195,6 +198,7 @@ static EL: &[HelpSection] = &[
         lines: &[
             "miner-panel.exe: GUI: ρυθμίσεις, dashboard, help.",
             "poworker.exe: HAC block miner (διαβάζει poworker.config.ini).",
+            "poworker-cpu: εξόρυξη HAC μόνο με CPU. Χρησιμοποιεί τα ίδια poworker.config.ini και poworker.log.",
             "diaworker.exe: HACD diamond miner (διαβάζει diaworker.config.ini).",
             "list_opencl.exe: λίστα OpenCL platforms/devices.",
             "hacash.exe / fullnode.exe: Hacash full node (miner RPC + diamond bids).",

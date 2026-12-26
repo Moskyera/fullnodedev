@@ -23,7 +23,7 @@ case "$(uname -m)" in
     ;;
 esac
 
-common_binaries=(poworker diaworker list_opencl diagnose_opencl miner-panel)
+common_binaries=(poworker poworker-cpu diaworker list_opencl diagnose_opencl miner-panel)
 full_binaries=(hacash "${common_binaries[@]}")
 
 for binary in "${full_binaries[@]}"; do
@@ -71,31 +71,8 @@ copy_common_files() {
   fi
   printf '%s' "$VERSION" > "$stage/VERSION.txt"
   chmod u+x "$stage/SETUP-LINUX.sh" "$stage/START-MINER-PANEL.sh"
-  chmod u+x "$stage/poworker" "$stage/diaworker" "$stage/list_opencl" \
+  chmod u+x "$stage/poworker" "$stage/poworker-cpu" "$stage/diaworker" "$stage/list_opencl" \
     "$stage/diagnose_opencl" "$stage/miner-panel"
-}
-
-write_fullnode_example() {
-  local path="$1"
-  cat > "$path" <<'EOF'
-[node]
-fast_sync = false
-
-[server]
-enable = true
-listen = 8080
-diamond_form = true
-debug_open = false
-
-[miner]
-enable = false
-reward = YOUR_HAC_WALLET_ADDRESS
-message = hac_miner_linux
-
-[diamondminer]
-enable = false
-reward = YOUR_HACD_PRIVAKEY_3x
-EOF
 }
 
 pack_flavor() {
@@ -117,7 +94,7 @@ pack_flavor() {
   copy_common_files "$stage"
 
   if [[ "$flavor" == "full" ]]; then
-    write_fullnode_example "$stage/hacash.config.ini.example"
+    cp "$ROOT/mainnet-configs/hacash.config.mainnet.ini" "$stage/hacash.config.ini.example"
     cp -f "$ROOT/README-LINUX-RELEASE.txt" "$stage/README-LINUX.txt"
     chmod u+x "$stage/hacash"
   else

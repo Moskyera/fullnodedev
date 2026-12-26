@@ -125,6 +125,7 @@ struct MinerApp {
     hacash_config_path: PathBuf,
     stats_path: PathBuf,
     poworker_path: PathBuf,
+    cpu_worker_path: PathBuf,
     diaworker_path: PathBuf,
     wallet: String,
     hac_wallet: String,
@@ -239,6 +240,8 @@ impl MinerApp {
         let fleet = fleet::FleetState::load(&work_dir, &stats_path);
         let public_pool = public_pool::load_settings(&work_dir);
         let poworker_path = platform::find_worker(&work_dir, "poworker");
+        let cpu_worker_path =
+            work_dir.join(format!("poworker-cpu{}", std::env::consts::EXE_SUFFIX));
         let diaworker_path = platform::find_worker(&work_dir, "diaworker");
         let cpus = cpu_presets();
         let gpus = gpu_presets();
@@ -329,6 +332,8 @@ impl MinerApp {
         // a preset, even when a previous run left a valid-looking JSON report.
         let status_msg = if mining_kind == MiningKind::Hacd {
             "HACD · CPU".to_string()
+        } else if gpus[gpu_idx].slug == "none" {
+            "HAC · CPU".to_string()
         } else {
             t.label_opencl.to_string()
         };
@@ -343,6 +348,7 @@ impl MinerApp {
             hacash_config_path,
             stats_path,
             poworker_path,
+            cpu_worker_path,
             diaworker_path,
             wallet,
             hac_wallet,
@@ -415,7 +421,7 @@ impl MinerApp {
             public_pool_running: false,
             public_pool_status: String::new(),
         };
-        if mining_kind == MiningKind::Hac {
+        if mining_kind == MiningKind::Hac && app.gpu_presets[app.gpu_idx].slug != "none" {
             app.request_opencl_probe(OpenClAction::InitialScan {
                 preserve_selection: opencl_configured_in_ini,
             });
@@ -635,7 +641,7 @@ impl MinerApp {
             MiningKind::Hacd => "HACD · CPU".to_string(),
         };
         save_mining_kind(&self.work_dir, kind);
-        if kind == MiningKind::Hac {
+        if kind == MiningKind::Hac && self.gpu_presets[self.gpu_idx].slug != "none" {
             self.request_opencl_probe(OpenClAction::InitialScan {
                 preserve_selection: true,
             });
@@ -1218,7 +1224,11 @@ impl MinerApp {
             self.status_msg = if e == "empty" {
                 t.wallet_required.to_string()
             } else {
-                format!("{} {e}", t.wallet_invalid_prefix)
+                let hint = match self.mining_kind {
+                    MiningKind::Hac => t.wallet_hint,
+                    MiningKind::Hacd => t.hacd_wallet_hint,
+                };
+                format!("{} {hint}", t.wallet_invalid_prefix)
             };
             return false;
         }
