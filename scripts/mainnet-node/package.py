@@ -70,7 +70,7 @@ def smoke(exe, ini):
 def main():
     source = Path(sys.argv[1]).resolve()
     assert subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip() == UPSTREAM
-    assert sys.argv[2] == "mainnet-v1.4.1-2" and __debug__
+    assert sys.argv[2] == "mainnet-v1.4.1-3" and __debug__
     exe = source / "target/release" / EXE
     ini = (ROOT / "mainnet-configs/hacash-db1.ini.example").read_text(encoding="ascii")
     smoke(exe, ini)
@@ -90,7 +90,7 @@ def main():
         (folder / "hacash-db1.ini").write_text(ini,encoding="ascii")
         archive = Path(shutil.make_archive(str(out / f"{name}-{sys.argv[2]}"),"zip" if WIN else "gztar",tmp,name))
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    Path(str(archive)+".sha256").write_text(f"{digest}  {archive.name}\n",encoding="ascii")
+    Path(str(archive)+".sha256").write_bytes(f"{digest}  {archive.name}\n".encode("ascii"))
 
 
 if __name__ == "__main__":
