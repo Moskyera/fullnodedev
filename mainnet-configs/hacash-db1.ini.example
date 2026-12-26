@@ -1,0 +1,31 @@
+; Official Hacash 1.4.1 mainnet, database version 1 (sled).
+; Extract to a fresh directory. Do not mix with DB8 or wallet node data.
+[engine]
+data_dir = ./hacash_mainnet_db1
+fast_sync = false
+
+[p2p]
+listen_ip = 127.0.0.1
+listen_port = 0
+accept_nodes = false
+find_nodes = true
+use_stable_nodes = true
+boot_nodes = 182.92.163.225:3337,54.193.49.59:3337,54.219.80.127:3337
+
+[server]
+enable = true
+listen_ip = 127.0.0.1
+listen_port = 8080
+debug_routes = false
+
+[mint]
+chain_id = 0
+diamond_form = true
+
+[miner]
+enable = false
+; reward = YOUR_PUBLIC_HACASH_ADDRESS
+
+[diamond_miner]
+enable = false
+; reward = YOUR_PUBLIC_HACASH_ADDRESS

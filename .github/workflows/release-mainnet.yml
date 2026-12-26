@@ -1,0 +1,75 @@
+name: Release Hacash mainnet DB1
+on:
+  push:
+    tags: ["mainnet-v1.4.1"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check out pinned upstream fullnode
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: hacash/fullnode
+          ref: a22f7622971c9f514d2798e6738b2d88303725c4
+          persist-credentials: false
+          path: upstream-db1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+      - name: Build default sled backend
+        working-directory: upstream-db1
+        run: cargo build --locked --release -p app --bin fullnode
+      - name: Test the actual binary on loopback and package
+        run: python scripts/mainnet-node/package.py upstream-db1 mainnet-v1.4.1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mainnet-${{ matrix.os }}
+          path: dist-mainnet/*
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Verify the two packages
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          test "$(find . -type f | wc -l)" -eq 4
+          sha256sum --check hacash-fullnode-windows-x64-mainnet-v1.4.1.zip.sha256
+          sha256sum --check hacash-fullnode-linux-x86_64-mainnet-v1.4.1.tar.gz.sha256
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-path: |
+            release-assets/*.zip
+            release-assets/*.tar.gz
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
+        with:
+          tag_name: mainnet-v1.4.1
+          name: Hacash mainnet 1.4.1 | DB1 | Windows and Linux x64
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: release-assets/*
+          body: |
+            Moskyera distribution built from [hacash/fullnode at a22f762](https://github.com/hacash/fullnode/commit/a22f7622971c9f514d2798e6738b2d88303725c4) using the locked sled backend. This is the protocol used by the HPAY 1.1 Full wallet.
+
+            Verify the checksum and run `gh attestation verify FILENAME --repo Moskyera/fullnodedev`.
+            Extract into a fresh writable folder. Start `fullnode.exe` on Windows or `./fullnode` on Linux.
+            Check `http://127.0.0.1:8080/status` for mainnet chain ID 0, connected peers and increasing height.
+            Mainnet validation is on, mining is off and the HTTP API stays on loopback.
+
+            Use separate data and ports for each installation. Do not copy DB8 files or legacy INI settings.
+            This package does not provide the legacy HPAY Hub capabilities API.
