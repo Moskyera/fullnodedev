@@ -19,6 +19,19 @@ use crate::mining_kind::MiningKind;
 use crate::theme::colors;
 
 const GAP: f32 = 12.0;
+const RELEASE_BASE: &str = "https://github.com/Moskyera/fullnodedev/releases";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The repository also publishes pool and node tags. Pin the miner release.
+fn archive_name(windows: bool, full: bool) -> String {
+    let flavor = if full { "full" } else { "only" };
+    let (platform, extension) = if windows {
+        ("windows-x64", "zip")
+    } else {
+        ("linux-x86_64", "tar.gz")
+    };
+    format!("hacash-miner-{flavor}-{platform}-v{VERSION}.{extension}")
+}
 /// Both cards in the top row are this tall, so the row squares off. Five steps
 /// plus a heading is what has to fit.
 const STEPS_ROW_H: f32 = 288.0;
@@ -184,6 +197,8 @@ impl MinerApp {
 
         let total = ui.available_width();
         let half = ((total - GAP) * 0.5).floor().max(140.0);
+        card_column(ui, total, 0.0, |ui| self.release_help(ui));
+        ui.add_space(GAP);
 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
@@ -247,9 +262,84 @@ impl MinerApp {
         ui.add_space(4.0);
     }
 
-    /// The three things worth reading once, in the order they bite: the one
-    /// that costs a restart, the one that decides which hardware is used, and
-    /// the one that explains a GPU the panel cannot see.
+    /// Keep the release, archive names and verification examples on the same tag.
+    fn release_help(&self, ui: &mut egui::Ui) {
+        let el = self.lang == crate::Lang::El;
+        let os = if cfg!(windows) {
+            "Windows x64"
+        } else {
+            "Linux x86_64"
+        };
+        let href = format!("{RELEASE_BASE}/download/v{VERSION}");
+        let verify = if el {
+            "Έλεγξε την προέλευση του αρχείου πριν από την εκτέλεση. Το SHA-256 μόνο του ανιχνεύει φθορά. Αν η επαλήθευση αποτύχει, μη χρησιμοποιήσεις το αρχείο."
+        } else {
+            "Verify provenance before running a download. SHA-256 alone checks for corruption. If verification fails, do not run the file."
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new(format!("HAC Miner v{VERSION} · {os}"))
+                    .size(15.0)
+                    .strong(),
+            );
+            ui.hyperlink_to(
+                if el {
+                    "Έκδοση και οδηγίες"
+                } else {
+                    "Release notes"
+                },
+                format!("{RELEASE_BASE}/tag/v{VERSION}"),
+            );
+            ui.hyperlink_to(
+                if el {
+                    "Εκδόσεις miner"
+                } else {
+                    "Miner releases"
+                },
+                format!("{RELEASE_BASE}?q=HAC+Miner"),
+            );
+            ui.hyperlink_to("SHA256SUMS.txt", format!("{href}/SHA256SUMS.txt"));
+        });
+        ui.add_space(6.0);
+        note_line(ui, colors::ACCENT, verify);
+        for full in [true, false] {
+            let name = archive_name(cfg!(windows), full);
+            let label = match (el, full) {
+                (true, true) => "Πλήρες πακέτο με κόμβο",
+                (true, false) => "Μόνο miner για υπάρχοντα κόμβο ή pool",
+                (false, true) => "Full package with node",
+                (false, false) => "Miner only for an existing node or pool",
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.hyperlink_to(label, format!("{href}/{name}"));
+                ui.hyperlink_to("SHA-256", format!("{href}/{name}.sha256"));
+                if ui
+                    .small_button(if el {
+                        "Αντιγραφή εντολής επαλήθευσης"
+                    } else {
+                        "Copy verification command"
+                    })
+                    .clicked()
+                {
+                    ui.ctx().copy_text(format!(
+                        "gh attestation verify {name} --repo Moskyera/fullnodedev"
+                    ));
+                }
+            });
+        }
+        let diagnostic = if cfg!(windows) {
+            "LIST-OPENCL.bat"
+        } else {
+            "./list_opencl"
+        };
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(if el {
+            format!("Έλεγχος GPU χωρίς εξόρυξη · {diagnostic} · Τα αναγνωριστικά πλατφόρμας και συσκευής βρίσκονται στις σύνθετες ρυθμίσεις.")
+        } else {
+            format!("List GPUs without mining · {diagnostic} · Check platform and device IDs in Advanced settings.")
+        }).color(colors::TEXT_MUTED).size(12.0));
+    }
+
     fn help_notes(&self, ui: &mut egui::Ui, t: &Strings, l: &PanelLabels) {
         dashboard::card_head(ui, l.help_notes_title, l.help_notes_sub, |_ui| {});
         ui.add_space(13.0);
@@ -266,7 +356,7 @@ impl MinerApp {
         );
     }
 
-    /// The two paths this build is really using. Read from the running app, so
+    /// The paths this build is really using. Read from the running app, so
     /// a panel started from an unexpected folder says so instead of printing
     /// the folder it was supposed to be in.
     fn help_paths(&self, ui: &mut egui::Ui, t: &Strings, l: &PanelLabels) {
@@ -279,12 +369,40 @@ impl MinerApp {
             readable_path(&self.poworker_path)
         };
         path_line(ui, t.help_miner_prefix, &worker);
+        let config = if self.mining_kind == MiningKind::Hacd {
+            &self.dia_config_path
+        } else {
+            &self.config_path
+        };
+        path_line(ui, "INI", &readable_path(config));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{readable_path, strip_step_number};
+    use super::{VERSION, archive_name, readable_path, strip_step_number};
+
+    #[test]
+    fn download_names_match_tagged_miner_release_packages() {
+        for (windows, os, suffix) in [
+            (true, "windows-x64", "zip"),
+            (false, "linux-x86_64", "tar.gz"),
+        ] {
+            for (full, flavor) in [(true, "full"), (false, "only")] {
+                assert_eq!(
+                    archive_name(windows, full),
+                    format!("hacash-miner-{flavor}-{os}-v{VERSION}.{suffix}")
+                );
+            }
+        }
+        let manifest = include_str!("../../Cargo.toml");
+        assert!(
+            manifest
+                .lines()
+                .any(|line| line == format!("version = \"{VERSION}\""))
+        );
+    }
+
     use std::path::Path;
 
     #[test]

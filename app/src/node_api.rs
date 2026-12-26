@@ -576,6 +576,7 @@ fn build_capabilities_with_tip_and_exit_evidence(
             "name": "hacash-fullnode",
             "version": HACASH_NODE_VERSION,
             "build_time": HACASH_NODE_BUILD_TIME,
+            "database_version": crate::DB_VERSION,
         },
         "chain": {
             "id": chain_id,
@@ -673,6 +674,31 @@ fn build_capabilities_with_tip_and_exit_evidence(
 mod node_capabilities_tests {
     use super::*;
     use crate::hpay_channel_exit::deployment_verified as hpay_channel_exit_deployment_verified;
+
+    #[test]
+    fn packaged_mainnet_config_serves_only_local_clients_without_mining() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mainnet-configs/hacash.config.mainnet.ini");
+        let ini = sys::load_config_path(&path);
+        assert_eq!(EngineConf::new(&ini).chain_id, 0);
+        for (section, key, expected) in [
+            ("server", "enable", "true"),
+            ("server", "bind", "127.0.0.1"),
+            ("server", "listen", "8080"),
+            ("server", "debug_open", "false"),
+            ("node", "not_find_nodes", "false"),
+            ("node", "fast_sync", "false"),
+            ("miner", "enable", "false"),
+            ("diamondminer", "enable", "false"),
+        ] {
+            assert_eq!(ini[section][key].as_deref(), Some(expected), "{section}.{key}");
+        }
+        for section in ini.values() {
+            for key in ["reward", "bid_password", "api_token"] {
+                assert!(!section.contains_key(key), "Remove {key} from the shipped file");
+            }
+        }
+    }
 
     fn test_config(chain_id: u32) -> EngineConf {
         let mut config = EngineConf::new(&sys::IniObj::new());
@@ -778,6 +804,7 @@ mod node_capabilities_tests {
 
         assert_eq!(value["ret"].as_u64(), Some(0));
         assert_eq!(value["api_version"].as_u64(), Some(1));
+        assert_eq!(value["node"]["database_version"], crate::DB_VERSION);
         assert_eq!(value["istanbul"]["active"].as_bool(), Some(true));
         assert_eq!(value["features"]["type4_mainnet"].as_bool(), Some(false));
         assert_eq!(

@@ -1,6 +1,6 @@
 [package]
 name = "miner-panel"
-version = "0.1.0"
+version = "0.5.11"
 edition = "2024"
 description = "Simple HAC AMD mining setup and dashboard"
 

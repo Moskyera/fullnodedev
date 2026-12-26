@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -13,6 +13,9 @@ const KILL_GRACE_PERIOD: Duration = Duration::from_millis(250);
 #[derive(Clone, Debug, Default)]
 pub struct OpenClStatus {
     pub warnings: Vec<String>,
+    /// A setup snapshot may help identify a card, but cannot authorise Start.
+    pub cached: bool,
+    devices: Vec<(u32, u32, String)>,
     pub recommended_platform: Option<u32>,
     pub recommended_device: Option<u32>,
     pub recommended_slug: String,
@@ -24,11 +27,45 @@ pub struct OpenClStatus {
 
 impl OpenClStatus {
     pub fn has_usable_device(&self) -> bool {
-        self.recommended_platform.is_some() && self.recommended_device.is_some()
+        !self.cached
+            && self
+                .recommended_platform
+                .zip(self.recommended_device)
+                .is_some_and(|(platform, device)| self.selection_is_usable(platform, device))
     }
 
     pub fn selection_is_usable(&self, platform_id: u32, device_id: u32) -> bool {
         self.usable_devices.contains(&(platform_id, device_id))
+    }
+
+    pub fn selected_name(&self, platform: u32, device: u32) -> Option<&str> {
+        self.devices
+            .iter()
+            .find(|(p, d, _)| (*p, *d) == (platform, device))
+            .map(|(_, _, name)| name.as_str())
+    }
+
+    pub fn selected_summary(&self, platform: u32, device: u32) -> String {
+        if self.cached {
+            return format!(
+                "Saved scan · {} · awaiting live check",
+                self.recommended_name
+            );
+        }
+        if self.has_usable_device() {
+            if !self.selection_is_usable(platform, device) {
+                return format!("OpenCL {platform}:{device} unavailable · check IDs");
+            }
+            if self.recommended_platform != Some(platform)
+                || self.recommended_device != Some(device)
+            {
+                return format!(
+                    "{} · OpenCL {platform}:{device}",
+                    self.selected_name(platform, device).unwrap_or("GPU")
+                );
+            }
+        }
+        self.device_summary()
     }
 
     pub fn device_summary(&self) -> String {
@@ -44,48 +81,91 @@ impl OpenClStatus {
 }
 
 pub fn load_opencl_status(work_dir: &Path) -> OpenClStatus {
-    if let Some(scan) = run_diagnose_exe(work_dir).or_else(|| read_cached_scan(work_dir)) {
-        return scan_to_status(&scan);
+    match run_diagnose_exe(work_dir) {
+        Ok(scan) => scan_to_status(&scan),
+        Err(problem) => OpenClStatus {
+            warnings: vec![problem],
+            ..Default::default()
+        },
     }
-    OpenClStatus::default()
 }
 
 /// Fast startup path: use the last setup scan without launching a process.
 /// A live scan is scheduled by the panel after its first frame is available.
 pub fn load_cached_opencl_status(work_dir: &Path) -> OpenClStatus {
     read_cached_scan(work_dir)
-        .map(|scan| scan_to_status(&scan))
+        .map(|scan| OpenClStatus {
+            cached: true,
+            ..scan_to_status(&scan)
+        })
         .unwrap_or_default()
 }
 
-fn run_diagnose_exe(work_dir: &Path) -> Option<OpenClScan> {
-    let exe = work_dir.join("diagnose_opencl.exe");
-    #[cfg(unix)]
-    let exe = work_dir.join("diagnose_opencl");
+fn run_diagnose_exe(work_dir: &Path) -> Result<OpenClScan, String> {
+    let exe = work_dir.join(format!("diagnose_opencl{}", std::env::consts::EXE_SUFFIX));
     if !exe.is_file() {
-        return None;
+        return Err(format!(
+            "Missing {}. Extract the complete miner archive.",
+            exe.display()
+        ));
     }
     let mut command = Command::new(&exe);
     crate::platform::configure_background_command(&mut command);
     command.arg("--json");
-    let out = run_command_with_timeout(&mut command, DIAGNOSE_TIMEOUT).ok()??;
+    let out = run_command_with_timeout(&mut command, DIAGNOSE_TIMEOUT)
+        .map_err(|error| format!("Cannot run diagnose_opencl: {error}"))?
+        .ok_or_else(|| {
+            "GPU scan timed out after 8 s. Check the OpenCL driver and retry.".to_owned()
+        })?;
     if !out.status.success() {
-        return None;
+        return Err(format!(
+            "GPU scan failed ({}). Check the vendor OpenCL driver.",
+            out.status
+        ));
     }
-    serde_json::from_slice(&out.stdout).ok()
+    serde_json::from_slice(&out.stdout)
+        .map_err(|_| "Invalid GPU report. Use diagnose_opencl from the same package.".to_owned())
 }
 
 fn run_command_with_timeout(
     command: &mut Command,
     timeout: Duration,
 ) -> io::Result<Option<Output>> {
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Large multi-GPU JSON reports exceed the Windows pipe buffer. Drain
+    // stdout while the child runs, retaining the deadline and a size cap.
+    command.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = command.spawn()?;
     let deadline = Instant::now() + timeout;
+    let stdout = child.stdout.take().expect("piped diagnostic stdout");
+    let (send, receive) = std::sync::mpsc::channel();
+    if let Err(error) = thread::Builder::new()
+        .name("opencl-report".into())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let result = stdout
+                .take(2 * 1024 * 1024)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes);
+            let _ = send.send(result);
+        })
+    {
+        terminate_child_bounded(&mut child);
+        return Err(error);
+    }
 
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().map(Some),
+            Ok(Some(status)) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let Ok(stdout) = receive.recv_timeout(remaining) else {
+                    return Ok(None);
+                };
+                return Ok(Some(Output {
+                    status,
+                    stdout: stdout?,
+                    stderr: Vec::new(),
+                }));
+            }
             Ok(None) if Instant::now() >= deadline => {
                 terminate_child_bounded(&mut child);
                 return Ok(None);
@@ -127,7 +207,19 @@ fn scan_to_status(scan: &OpenClScan) -> OpenClStatus {
             .find(|p| p.index == selection.platform_id)
             .and_then(|p| p.devices.iter().find(|d| d.index == selection.device_id))
     });
+    let recommended = recommended.filter(|_| recommended_entry.is_some_and(|d| d.is_discrete));
     OpenClStatus {
+        cached: false,
+        devices: scan
+            .platforms
+            .iter()
+            .flat_map(|p| {
+                p.devices
+                    .iter()
+                    .filter(|d| d.is_discrete)
+                    .map(move |d| (p.index, d.index, d.name.clone()))
+            })
+            .collect(),
         warnings: scan.warnings.clone(),
         recommended_platform: recommended.map(|r| r.platform_id),
         recommended_device: recommended.map(|r| r.device_id),
@@ -160,6 +252,9 @@ pub fn apply_recommended_opencl(
     device_id: &mut u32,
     opencl_configured_in_ini: bool,
 ) -> Option<String> {
+    if !status.has_usable_device() {
+        return None;
+    }
     if opencl_configured_in_ini && status.selection_is_usable(*platform_id, *device_id) {
         return None;
     }
@@ -194,6 +289,9 @@ mod tests {
 
     #[test]
     fn timeout_child_entrypoint() {
+        if std::env::var(TIMEOUT_CHILD_ENV).as_deref() == Ok("many-gpus") {
+            println!("{}", "x".repeat(256 * 1024));
+        }
         if std::env::var(TIMEOUT_CHILD_ENV).as_deref() == Ok("slow") {
             thread::sleep(Duration::from_secs(5));
         }
@@ -209,6 +307,16 @@ mod tests {
     }
 
     #[test]
+    fn large_reports_do_not_deadlock_the_probe_pipe() {
+        let mut command = timeout_test_command("many-gpus");
+        let output = run_command_with_timeout(&mut command, Duration::from_secs(3))
+            .expect("test diagnostic")
+            .expect("drained before timeout");
+        assert!(output.status.success());
+        assert!(output.stdout.len() >= 256 * 1024);
+    }
+
+    #[test]
     fn bounded_command_kills_a_hung_diagnostic() {
         let mut command = timeout_test_command("slow");
         let started = Instant::now();
@@ -216,6 +324,41 @@ mod tests {
             .expect("timeout should be handled");
         assert!(output.is_none());
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn cached_gpu_cannot_select_or_start_a_worker() {
+        let status = OpenClStatus {
+            cached: true,
+            recommended_platform: Some(0),
+            recommended_device: Some(3),
+            usable_devices: vec![(0, 3)],
+            ..Default::default()
+        };
+        let (mut p, mut d) = (0, 0);
+        assert!(!status.has_usable_device());
+        assert_eq!(
+            apply_recommended_opencl(&status, &mut p, &mut d, false),
+            None
+        );
+        assert_eq!((p, d), (0, 0));
+        assert!(status.selected_summary(p, d).contains("Saved scan"));
+    }
+
+    #[test]
+    fn selected_device_is_distinct_from_recommended_and_missing_ids() {
+        let status = OpenClStatus {
+            recommended_platform: Some(0),
+            recommended_device: Some(3),
+            recommended_name: "Primary".into(),
+            usable_devices: vec![(0, 3), (2, 0)],
+            devices: vec![(0, 3, "Primary".into()), (2, 0, "Manual".into())],
+            ..Default::default()
+        };
+        assert!(status.selected_summary(2, 0).contains("Manual"));
+        assert!(!status.selected_summary(2, 0).contains("Primary"));
+        assert!(status.selected_summary(0, 1).contains("unavailable"));
+        assert!(status.selected_summary(0, 3).contains("Primary"));
     }
 
     #[test]

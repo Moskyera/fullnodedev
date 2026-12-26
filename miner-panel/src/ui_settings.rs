@@ -100,15 +100,21 @@ impl MinerApp {
                 });
             }
             theme::field_col(ui, col, t.label_opencl, |ui, _w| {
-                let usable = self.opencl_status.has_usable_device();
+                let usable = self.opencl_status.has_usable_device()
+                    && self
+                        .opencl_status
+                        .selection_is_usable(self.platform_id, self.device_id);
                 ui.label(
-                    egui::RichText::new(self.opencl_status.device_summary())
-                        .color(if usable {
-                            theme::colors::ACCENT
-                        } else {
-                            theme::colors::RED
-                        })
-                        .size(13.0),
+                    egui::RichText::new(
+                        self.opencl_status
+                            .selected_summary(self.platform_id, self.device_id),
+                    )
+                    .color(if usable {
+                        theme::colors::ACCENT
+                    } else {
+                        theme::colors::RED
+                    })
+                    .size(13.0),
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {

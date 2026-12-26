@@ -124,7 +124,11 @@ impl MinerApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(i) = theme::segmented(
                     ui,
-                    &["Simple", "Advanced"],
+                    if self.lang == crate::Lang::El {
+                        &["Απλή", "Σύνθετη"]
+                    } else {
+                        &["Simple", "Advanced"]
+                    },
                     if self.simple_mode { 0 } else { 1 },
                 ) {
                     self.set_simple_mode(i == 0);
@@ -133,6 +137,8 @@ impl MinerApp {
         });
         ui.add_space(18.0);
 
+        self.ui_preflight(ui);
+        ui.add_space(12.0);
         ui.add_enabled_ui(!settings_locked, |ui| {
             if self.simple_mode {
                 self.ui_settings_simple(ui);
@@ -345,27 +351,13 @@ impl MinerApp {
                         });
                     });
                 }
-                theme::field_col(ui, col, t.label_reachability, |ui, w| {
-                    if ui
-                        .button(t.btn_test_connection)
-                        .on_hover_text("Check the address is reachable from this PC")
-                        .clicked()
-                    {
-                        self.connect_test_status =
-                            match crate::connect::probe_reachable(&self.connect, 1500) {
-                                Ok(ms) => format!("Reachable ({} ms)", ms),
-                                Err(e) => format!("Not reachable: {}", e),
-                            };
-                    }
-                    if !self.connect_test_status.is_empty() {
-                        ui.add_space(6.0);
-                        let tint = if self.connect_test_status.starts_with("Reachable") {
-                            theme::colors::ACCENT
-                        } else {
-                            theme::colors::RED
-                        };
-                        theme::readonly_field(ui, w, &self.connect_test_status, tint);
-                    }
+                theme::field_col(ui, col, t.label_reachability, |ui, _| {
+                    self.connect_test_status.show(
+                        ui,
+                        &self.connect,
+                        t.btn_test_connection,
+                        self.lang,
+                    );
                 });
             });
             ui.add_space(12.0);
@@ -557,32 +549,54 @@ impl MinerApp {
             ui,
             1,
             t.step_mining_type_title,
-            "HAC uses your graphics card. HACD (diamonds) runs on the CPU through a full node.",
+            t.step_mining_type_hint,
             |ui| {
                 self.mining_kind_cards(ui);
                 if self.mining_kind == MiningKind::Hac {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("Graphics card:")
+                            egui::RichText::new(t.label_gpu)
                                 .size(12.5)
                                 .color(theme::colors::TEXT_MUTED),
                         );
-                        let usable = self.opencl_status.has_usable_device();
+                        let usable = self.opencl_status.has_usable_device()
+                            && self
+                                .opencl_status
+                                .selection_is_usable(self.platform_id, self.device_id);
                         ui.label(
-                            egui::RichText::new(self.opencl_status.device_summary())
-                                .size(12.5)
-                                .strong()
-                                .color(if usable {
-                                    theme::colors::ACCENT
-                                } else {
-                                    theme::colors::GOLD
-                                }),
+                            egui::RichText::new(
+                                self.opencl_status
+                                    .selected_summary(self.platform_id, self.device_id),
+                            )
+                            .size(12.5)
+                            .strong()
+                            .color(if usable {
+                                theme::colors::ACCENT
+                            } else {
+                                theme::colors::GOLD
+                            }),
                         );
-                        if !usable && ui.small_button("Detect").clicked() {
-                            self.request_opencl_probe(OpenClAction::AutoDetect);
+                        if ui
+                            .small_button(if self.lang == crate::Lang::El {
+                                "Νέος έλεγχος"
+                            } else {
+                                "Rescan"
+                            })
+                            .clicked()
+                        {
+                            self.request_opencl_probe(OpenClAction::InitialScan {
+                                preserve_selection: true,
+                            });
                         }
                     });
+                    if let Some(warning) = self.opencl_status.warnings.first() {
+                        ui.label(
+                            egui::RichText::new(warning)
+                                .size(12.0)
+                                .color(theme::colors::GOLD),
+                        );
+                    }
                 }
             },
         );
@@ -591,7 +605,7 @@ impl MinerApp {
             ui,
             2,
             t.step_connection_title,
-            "A pool pays you small amounts often. Your own node pays only when it finds a whole block.",
+            t.step_connection_hint,
             |ui| {
                 self.connect_mode_cards(ui);
                 ui.add_space(16.0);
@@ -602,8 +616,12 @@ impl MinerApp {
         theme::step_card(
             ui,
             3,
-            "Where should your coins go?",
-            "Paste your HAC address. In pool mode this is also the address the pool pays.",
+            t.dash_detail_wallet,
+            if self.lang == crate::Lang::El {
+                "Χρησιμοποίησε τη δημόσια διεύθυνση ανταμοιβής σου. Μην εισάγεις ιδιωτικό κλειδί."
+            } else {
+                "Use your public reward address. Never enter a private key here."
+            },
             |ui| {
                 let w = col_width(ui);
                 self.wallet_field(ui, w);
@@ -630,11 +648,15 @@ impl MinerApp {
             );
         }
 
-        if self.connect_mode == ConnectMode::Pool {
+        if self.mining_kind == MiningKind::Hac && self.connect_mode == ConnectMode::Pool {
             theme::note(
                 ui,
                 theme::colors::ACCENT,
-                "Your address is sent to the pool automatically so it can credit your work and pay you. There is nothing else to set up.",
+                if self.lang == crate::Lang::El {
+                    "Η διεύθυνσή σου κοινοποιείται στον διακομιστή. Έλεγξε τους όρους πληρωμής πριν ξεκινήσεις."
+                } else {
+                    "The server receives your reward address. Check the operator’s payout terms before starting."
+                },
             );
             ui.add_space(14.0);
         }
@@ -832,32 +854,8 @@ or router may need this raised.",
                     });
 
                     ui.horizontal(|ui| {
-                        if ui
-                            .button("Test upstream")
-                            .on_hover_text("Check the upstream full node is reachable from this PC")
-                            .clicked()
-                        {
-                            self.upstream_test_status = match crate::connect::probe_reachable(
-                                &self.public_pool.upstream,
-                                1500,
-                            ) {
-                                Ok(ms) => format!("Upstream reachable ({} ms)", ms),
-                                Err(e) => format!("Upstream not reachable: {}", e),
-                            };
-                        }
-                        if !self.upstream_test_status.is_empty() {
-                            let color =
-                                if self.upstream_test_status.starts_with("Upstream reachable") {
-                                    theme::colors::ACCENT
-                                } else {
-                                    theme::colors::GOLD_DIM
-                                };
-                            ui.label(
-                                egui::RichText::new(&self.upstream_test_status)
-                                    .size(11.5)
-                                    .color(color),
-                            );
-                        }
+                        self.upstream_test_status.show(ui, &self.public_pool.upstream,
+                            if self.lang == crate::Lang::El { "Έλεγχος κόμβου" } else { "Test upstream" }, self.lang);
                     });
 
                     if !self.public_pool_status.is_empty() {

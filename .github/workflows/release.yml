@@ -171,7 +171,7 @@ jobs:
             $required = @(
               "poworker.exe", "diaworker.exe", "list_opencl.exe", "diagnose_opencl.exe",
               "miner-panel.exe", "poworker.amd.ini.example", "diaworker.amd.ini.example",
-              "PRESETS-INDEX.txt", "START-MINER-PANEL.bat", "LIST-OPENCL.bat"
+              "PRESETS-INDEX.txt", "START-MINER-PANEL.bat", "LIST-OPENCL.bat", "VERSION.txt"
             )
             $isFull = $zip.Name -like "hacash-miner-full-windows-x64*"
             if ($isFull) { $required += @("hacash.exe", "SETUP.bat", "README-RELEASE.txt") }
@@ -304,6 +304,16 @@ jobs:
 
           full=dist/hacash-miner-full-linux-x86_64
           only=dist/hacash-miner-only-linux-x86_64
+          for package in "$full" "$only"; do
+            test "$(cat "$package/VERSION.txt")" = "$version"
+            test -f "$package/README-LINUX.txt"
+            test -x "$package/diagnose_opencl"
+            test -x "$package/list_opencl"
+            test -x "$package/miner-panel"
+            kernels=("$package"/x16rs/opencl/*.cl)
+            test "${#kernels[@]}" -eq 25
+          done
+          test ! -f "$only/hacash"
           test -x "$full/SETUP-LINUX.sh"
           test -x "$only/START-MINER-PANEL.sh"
           test -f "$full/PRESETS-INDEX.txt"
@@ -363,6 +373,27 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Verify the four miner archives and assemble checksums
+        shell: bash
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(*)
+          [[ ${#assets[@]} == 8 ]] || { echo "Expected four archives and four checksums"; exit 1; }
+          for flavor in full only; do
+            for archive in "hacash-miner-$flavor-windows-x64-$RELEASE_REF_NAME.zip" \
+                           "hacash-miner-$flavor-linux-x86_64-$RELEASE_REF_NAME.tar.gz"; do
+              test -s "$archive"
+              test -f "$archive.sha256"
+              actual=$(sha256sum -- "$archive")
+              expected=$(tr -d '\r' < "$archive.sha256")
+              [[ "$expected" == "$actual" ]] || { echo "Checksum mismatch for $archive"; exit 1; }
+              printf '%s\n' "$actual" >> SHA256SUMS.txt
+            done
+          done
+          sha256sum --strict -c SHA256SUMS.txt
+
       # Runs BEFORE the release is created: a package that cannot be attested
       # must never reach a user. The .sha256 files ship next to the archives and
       # therefore only detect corruption, not tampering; the attestation is the
@@ -374,6 +405,7 @@ jobs:
           subject-path: |
             release-assets/*.zip
             release-assets/*.tar.gz
+            release-assets/SHA256SUMS.txt
 
       # Say WHICH product this is. With no name the action falls back to the bare
       # tag, and this repository now publishes two things: a visitor scanning the
@@ -394,14 +426,14 @@ jobs:
           body: |
             ## HAC Miner - Windows and Linux x86_64 - By Mosky
 
-            Choose the package that matches the operating system:
+            Choose Full to run your own node or Miner only to connect to an existing node or pool.
 
-            | Download | Use when |
-            |---|---|
-            | `hacash-miner-full-windows-x64*.zip` | New Windows PC |
-            | `hacash-miner-only-windows-x64*.zip` | Windows fullnode already exists |
-            | `hacash-miner-full-linux-x86_64*.tar.gz` | New Ubuntu/Debian PC |
-            | `hacash-miner-only-linux-x86_64*.tar.gz` | Linux fullnode already exists |
+            | System | Includes full node | Existing node or pool |
+            |---|---|---|
+            | Windows x64 | [Full](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/hacash-miner-full-windows-x64-${{ github.ref_name }}.zip) | [Miner only](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/hacash-miner-only-windows-x64-${{ github.ref_name }}.zip) |
+            | Ubuntu / Debian x86_64 | [Full](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/hacash-miner-full-linux-x86_64-${{ github.ref_name }}.tar.gz) | [Miner only](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/hacash-miner-only-linux-x86_64-${{ github.ref_name }}.tar.gz) |
+
+            [SHA-256 checksums for all four archives](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/SHA256SUMS.txt)
 
             Windows: extract and run `SETUP.bat` or `SETUP-MINER.bat`.
             Linux: extract and run `./SETUP-LINUX.sh` (or `bash SETUP-LINUX.sh`).
@@ -419,6 +451,7 @@ jobs:
 
             (`gh` is the GitHub CLI, available for Windows and Linux.)
 
+            You can verify the combined checksum list with `gh attestation verify SHA256SUMS.txt --repo ${{ github.repository }}`.
             The `.sha256` files detect a truncated or corrupted download only.
             They are NOT tamper protection: they are published from the same place
             as the archives, so anyone able to replace an archive can replace its

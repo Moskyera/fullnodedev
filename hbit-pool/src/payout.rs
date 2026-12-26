@@ -72,6 +72,11 @@ Run it ONLY while hbit-pool-server is stopped, and read the dry run before you c
 
 usage:
   hbit-pool-payout <pool_base> <node> <chain> [wallet_file] [reserve_units] [dust_units] [--commit]
+  hbit-pool-payout --acknowledge-reconciled-block <wallet_file> <block_hash>
+
+  Recovery only. Stop the server, fix storage, and reconcile every affected
+  block and payment per POOL-OPERATOR.md first. Acknowledgment clears the
+  accounting halt without making a payment or changing the ledger.
 
   <pool_base>      Kept so existing commands still run, and NOT consulted for
                    anything. The share window is read from the accounting file
@@ -154,6 +159,26 @@ fn main() {
         .any(|x| x == "-h" || x == "--help" || x == "/?")
     {
         println!("{}", usage());
+        return;
+    }
+    const ACK: &str = "--acknowledge-reconciled-block";
+    if a.iter().skip(1).any(|x| x == ACK) {
+        if a.len() != 4
+            || a[1] != ACK
+            || a[2].is_empty()
+            || a[2].starts_with('-')
+            || a[3].starts_with('-')
+        {
+            refuse(
+                "Recovery runs alone. Use --acknowledge-reconciled-block <wallet_file> <block_hash> after reconciliation.",
+            );
+        }
+        if let Err(e) = hbit_pool::acknowledge_block_reconciliation(&a[2], &a[3]) {
+            refuse(&format!("Cannot acknowledge reconciliation: {e}"));
+        }
+        println!(
+            "Accounting halt acknowledged. No payment was made. Review a dry run before restarting."
+        );
         return;
     }
     let commit = a.iter().any(|x| x == "--commit");
@@ -254,6 +279,9 @@ fn main() {
     // settler paying the same PPLNS window out of the same confirmed balance.
     let _settle_lock = match acquire_settle_lock(&wallet_file) {
         Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            refuse(&format!("REFUSING to pay: {e}"))
+        }
         Err(e) => {
             eprintln!(
                 "REFUSING to run: another hbit-pool-server or hbit-pool-payout already holds \

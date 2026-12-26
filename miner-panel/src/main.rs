@@ -14,6 +14,7 @@ mod mining_kind;
 mod node_sync;
 mod opencl_status;
 mod platform;
+mod preflight;
 mod presets;
 mod public_pool;
 mod stats_poll;
@@ -154,8 +155,8 @@ struct MinerApp {
     nonce_max: u32,
     notice_wait: u64,
     /// Result text of the last "Test connection" / "Test upstream" reachability probe.
-    connect_test_status: String,
-    upstream_test_status: String,
+    connect_test_status: preflight::Reachability,
+    upstream_test_status: preflight::Reachability,
     /// Newcomer view: three steps and one button. Remembered across restarts.
     simple_mode: bool,
     /// Does this package ship a full node? A miner-only package does not, and
@@ -324,42 +325,13 @@ impl MinerApp {
         }
         let opencl_status = opencl_status::load_cached_opencl_status(&work_dir);
         let gpu_configured_in_ini = loaded_ini.gpu_slug.is_some();
-        if !gpu_configured_in_ini {
-            if let Some(idx) = gpu_idx_for_opencl(
-                &gpus,
-                &opencl_status.recommended_name,
-                &opencl_status.recommended_slug,
-                opencl_status.recommended_vram_mb,
-            ) {
-                gpu_idx = idx;
-                let tuning = resolve_panel_tuning(&gpus[gpu_idx], mode);
-                work_groups = tuning.work_groups;
-                unit_size = tuning.unit_size;
-                gpu_profile = tuning.profile.to_string();
-            }
-        }
-        let mut status_msg = if mining_kind == MiningKind::Hacd {
-            "HACD CPU miner ready: OpenCL is not used.".to_string()
-        } else if opencl_status.has_usable_device() {
-            format!("OpenCL: {}", opencl_status.device_summary())
+        // The setup file is a hint only. Use live IDs and capabilities to select
+        // a preset, even when a previous run left a valid-looking JSON report.
+        let status_msg = if mining_kind == MiningKind::Hacd {
+            "HACD · CPU".to_string()
         } else {
-            t.ready_status.to_string()
+            t.label_opencl.to_string()
         };
-        if mining_kind == MiningKind::Hac {
-            if let Some(msg) = opencl_status::apply_recommended_opencl(
-                &opencl_status,
-                &mut platform_id,
-                &mut device_id,
-                opencl_configured_in_ini,
-            ) {
-                status_msg = msg;
-            }
-            if let Some(w) = opencl_status.warnings.first() {
-                if status_msg == t.ready_status {
-                    status_msg = format!("OpenCL: {}", w);
-                }
-            }
-        }
         let connect_mode = ConnectMode::for_connect(&connect);
         let pool_directory = load_pool_directory(&work_dir);
         let simple_mode = load_simple_mode(&work_dir);
@@ -398,8 +370,8 @@ impl MinerApp {
             pool_directory,
             nonce_max: u32::MAX,
             notice_wait: 45,
-            connect_test_status: String::new(),
-            upstream_test_status: String::new(),
+            connect_test_status: Default::default(),
+            upstream_test_status: Default::default(),
             simple_mode,
             fullnode_present,
             fullnode_checked_at: Instant::now(),
@@ -659,10 +631,15 @@ impl MinerApp {
             }
         }
         self.status_msg = match kind {
-            MiningKind::Hac => "HAC OpenCL miner ready.".to_string(),
-            MiningKind::Hacd => "HACD CPU miner ready: OpenCL is not used.".to_string(),
+            MiningKind::Hac => "HAC".to_string(),
+            MiningKind::Hacd => "HACD · CPU".to_string(),
         };
         save_mining_kind(&self.work_dir, kind);
+        if kind == MiningKind::Hac {
+            self.request_opencl_probe(OpenClAction::InitialScan {
+                preserve_selection: true,
+            });
+        }
     }
 
     fn request_opencl_probe(&mut self, action: OpenClAction) {
@@ -678,6 +655,14 @@ impl MinerApp {
         let platform_id = self.platform_id;
         let device_id = self.device_id;
         let thermal_required = self.max_temp_c > 0;
+        let prefer_recommended = self.auto_select_detected_gpu
+            || matches!(
+                action,
+                OpenClAction::AutoDetect
+                    | OpenClAction::InitialScan {
+                        preserve_selection: false
+                    }
+            );
         // The vendor decides which sensor could answer at all: AMD through the
         // display driver or rocm-smi/amd-smi, NVIDIA through nvidia-smi, Intel
         // through nothing. Taken from the chosen preset, which is the same thing
@@ -688,11 +673,12 @@ impl MinerApp {
             .name("hacash-opencl-probe".to_string())
             .spawn(move || {
                 let status = opencl_status::load_opencl_status(&work_dir);
-                let sensor_device = if status.selection_is_usable(platform_id, device_id) {
-                    device_id
-                } else {
-                    status.recommended_device.unwrap_or(device_id)
-                };
+                let sensor_device =
+                    if !prefer_recommended && status.selection_is_usable(platform_id, device_id) {
+                        device_id
+                    } else {
+                        status.recommended_device.unwrap_or(device_id)
+                    };
                 let thermal_available = if thermal_required && status.has_usable_device() {
                     Some(app::efficiency::read_thermal_c_with_gpu("", sensor_device).is_some())
                 } else {
@@ -763,8 +749,8 @@ impl MinerApp {
         if !status.has_usable_device() {
             let detail = status.warnings.first().cloned().unwrap_or_else(|| {
                 format!(
-                    "OpenCL diagnostic failed. Expected {}",
-                    crate::platform::find_worker(&self.work_dir, "diagnose_opencl").display()
+                    "No compatible OpenCL GPU. Check the vendor driver with {}.",
+                    crate::platform::find_worker(&self.work_dir, "list_opencl").display()
                 )
             });
             self.opencl_status = status;
@@ -844,7 +830,9 @@ impl MinerApp {
 
         match action {
             OpenClAction::InitialScan { .. } | OpenClAction::AutoDetect => {
-                self.status_msg = format!("OpenCL: {}", self.opencl_status.device_summary());
+                self.status_msg = self
+                    .opencl_status
+                    .selected_summary(self.platform_id, self.device_id);
             }
             OpenClAction::StartMining => self.start_mining_after_opencl(),
             OpenClAction::AutoTune => self.run_benchmark_after_opencl(),
@@ -1380,7 +1368,8 @@ impl MinerApp {
     fn ui_sidebar(&mut self, ctx: &egui::Context, t: &Strings) {
         let (online, total) = self.fleet.workers_online();
         let fleet_badge = format!("{online}/{total}");
-        let live = self.mining;
+        let live =
+            self.mining && stats_poll::snapshot_is_live(&self.stats, stats_poll::now_unix_ms());
         egui::SidePanel::left("nav")
             .resizable(false)
             .exact_width(236.0)
@@ -1529,7 +1518,11 @@ impl eframe::App for MinerApp {
         ctx.request_repaint_after(Duration::from_millis(500));
 
         let t = self.t();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.window_title.to_string()));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+            "{} v{}",
+            t.window_title,
+            env!("CARGO_PKG_VERSION")
+        )));
 
         // The header is now a title strip, as in mockup 1: the product name,
         // then the name of the screen you are on. The logo moved into the
@@ -1540,10 +1533,13 @@ impl eframe::App for MinerApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("HAC MINER PANEL")
-                            .size(12.5)
-                            .strong()
-                            .color(theme::colors::TEXT_MUTED),
+                        egui::RichText::new(concat!(
+                            "HAC MINER PANEL  v",
+                            env!("CARGO_PKG_VERSION")
+                        ))
+                        .size(12.5)
+                        .strong()
+                        .color(theme::colors::TEXT_MUTED),
                     );
                     ui.label(
                         egui::RichText::new("·")

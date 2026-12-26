@@ -1,14 +1,18 @@
-HBIT Pool - RUNNING A POOL (optional)
+HBIT Pool 0.2.3 - Linux x86_64
 By Mosky
 =====================================
 
 WHAT THIS IS, AND WHO NEEDS IT
 ------------------------------
-Most people who downloaded this package do NOT need anything in this file.
+Download the operator package from
+https://github.com/Moskyera/fullnodedev/releases?q=pool-v
+and check the versioned archive, checksum and provenance as explained in
+POOL-OPERATOR.md. The desktop miner has a separate download.
 
-If you want to mine, you are already done: run SETUP.bat (Windows) or
-./SETUP-LINUX.sh (Linux), open the miner panel, and point it at a pool or at
-your own fullnode. Mining does not require running a pool.
+Upgrade the server and payout tool together. Keep the .settle.lock file
+beside the wallet and .state.json. Version 0.2.3 stores a persistent halt
+there after a block accounting failure. Stop and follow the recovery
+procedure in POOL-OPERATOR.md if either program reports ACCOUNTING HALTED.
 
 HBIT is the other side of that. It is a mining pool: a program that serves work
 to OTHER PEOPLE'S miners, keeps track of the shares they find, submits the
@@ -120,11 +124,11 @@ back them up together:
 
 STARTING IT
 -----------
-You need your own Hacash fullnode running and synced first. In this package
-that is hacash.exe (Windows) or ./hacash (Linux), with hacash.config.ini set up
-by SETUP.bat / SETUP-LINUX.sh, and its RPC on port 8080.
+You need your own Hacash fullnode running and synced first. On Linux, read
+DEPLOY.md, configure the bundled ./hacash node with your own reward address
+and keep its HTTP API local. The example uses port 8080.
 
-Windows PowerShell, from the folder you extracted this package into:
+Windows PowerShell, for operators who built their own binaries from source:
 
   $env:HBIT_WALLET_PASSWORD = "a long passphrase you have written down"
   .\hbit-pool-server.exe http://127.0.0.1:8080 pool-wallet.key 0.0.0.0:9777 24 mainnet

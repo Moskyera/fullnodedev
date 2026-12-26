@@ -21,6 +21,22 @@ SECURITY FIRST
 4. Never add a reward address or wallet password unless you intentionally
    enable mining. Mining is disabled in the included example configuration.
 5. Back up the node data directory before replacing an existing binary.
+   This operator node uses database version 8. The official full node in
+   HPAY Wallet 1.1 uses database version 1. Keep separate data directories.
+   If you run both at once, use different HTTP and P2P ports.
+
+CHECK NODE READINESS
+--------------------
+After startup open http://127.0.0.1:8080/query/capabilities locally.
+Check node.database_version, chain.mainnet and chain.height. Wait for
+sync.fresh and network.transaction_ready to be true and peers.total to be
+positive when measured. Compare the height and block hash with an independent
+trusted node before using a new installation. A recent tip alone cannot prove
+the node is on the intended chain.
+
+peers.inbound_established counts completed inbound handshakes. Zero inbound
+connections can be normal behind NAT while outbound sync works. Do not expose
+the HTTP API to improve peer connectivity. The P2P listener uses port 3337.
 
 WINDOWS
 -------

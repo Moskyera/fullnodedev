@@ -137,8 +137,10 @@ Three, read through one accessor, `Pool::halt_reason()`, in this order.
 
 A halt stops two things: crediting new shares, and planning fresh payouts. It
 deliberately does **not** stop the resolution of payouts already in flight,
-which is money owed to named miners and must still reach them, and it does not
-stop a found block being accepted, which is the operator's own reward.
+which is money owed to named miners and must still reach them. A found block
+can be submitted once either the hold-back or the emergency halt has been
+synced. Both settlement programs require operator reconciliation after a
+persistent halt. See [MAINNET-SAFETY.md](MAINNET-SAFETY.md).
 
 One accessor rather than three checks, so a fourth call site cannot be added
 that consults only one of them.

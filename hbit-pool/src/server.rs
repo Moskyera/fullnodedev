@@ -724,11 +724,11 @@ struct Pool {
     /// deliberately does NOT gate the resolution of payouts already in flight,
     /// which is money owed to named miners and must still reach them.
     ///
-    /// Not persisted. A restart clears it, and if the write that set it never
-    /// succeeded then the restart also reads a state file that never learned
-    /// about the block. That hole closes when the ledger becomes durable; until
-    /// then the halt message says so in as many words.
+    /// Also recorded in the exclusive settlement lock before an untracked
+    /// block can be submitted. Restarting cannot clear that record.
     accounting_halt: Option<String>,
+    /// Absent only in tests with no real wallet or state file.
+    settlement: Option<Arc<Mutex<hbit_pool::SettleLock>>>,
     /// Why the node cannot be trusted to say where the chain is, if so.
     ///
     /// Derived from the tip's own timestamp on every template cycle, so it heals
@@ -2547,8 +2547,11 @@ fn main() {
     // pay out of a wallet this server is already settling: both read the CONFIRMED
     // balance (a payout waiting in the mempool does not reduce it), so each would
     // see the full balance and pay the same PPLNS window a second time.
-    let _settle_lock = match acquire_settle_lock(&wallet_file) {
+    let mut settle_lock = match acquire_settle_lock(&wallet_file) {
         Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            refuse(&format!("REFUSING to start: {e}"))
+        }
         Err(e) => refuse(&format!(
             "REFUSING to start: another hbit-pool-server or hbit-pool-payout already holds \
              {wallet_file} ({e}).\n\
@@ -2560,6 +2563,12 @@ fn main() {
             settle_lock_path(&wallet_file)
         )),
     };
+
+    if let Err(e) = settle_lock.prepare_for_blocks() {
+        refuse(&format!(
+            "REFUSING to start: cannot reserve durable block recovery storage ({e})."
+        ));
+    }
 
     // Every request this process makes to the node carries the token, because it
     // rides on the client rather than on each of the twenty-odd call sites. A
@@ -2761,6 +2770,7 @@ fn main() {
 
     let mut pool = Pool {
         node: node.clone(),
+        settlement: Some(Arc::new(Mutex::new(settle_lock))),
         payout,
         acc: wallet,
         state_file,
@@ -2815,6 +2825,10 @@ fn main() {
     };
     if let Some(j) = &ledger {
         pool.load_state(j);
+    } else if !flush_state(pool.state_shot(true)) {
+        // Even the first block must have a baseline for recovery. Never
+        // rewrite a pre-existing, healthy ledger merely to test storage.
+        refuse("REFUSING to start: cannot create the initial accounting checkpoint.");
     }
     if pool.paid.since == 0 {
         // A state file written before the ledger existed: start counting now
@@ -4535,6 +4549,15 @@ fn settle_once(pool: &Arc<Mutex<Pool>>) {
         let body = hex::encode(tx.serialize());
         let shot = {
             let mut p = plock(pool);
+            // A block checkpoint can fail while this cycle is sizing or
+            // signing a chunk. Stop before recording any new payout.
+            if p.accounting_halt.is_some() {
+                drop(p);
+                eprintln!(
+                    "[settle] accounting halted before recording this payout. Remaining chunks were not submitted."
+                );
+                return;
+            }
             p.settle_pending_txs.push(txhash.clone());
             // What this chunk pays comes off the owed ledger in the SAME locked
             // step and the same snapshot. If the chunk then fails, its rows go
@@ -4902,24 +4925,36 @@ fn handle_submission(
 
     // Only a block reaches here, and only a block makes this fatal.
     //
-    // The block is still submitted below. It is irreplaceable, the chain does
-    // not care what this pool managed to write to disk, and refusing to submit
-    // would turn a bookkeeping failure into a certain loss of the whole reward.
-    // What stops instead is the movement of money.
+    // Preserve the block whenever the independent emergency record can be
+    // flushed. Without either record, a restart could spend its income at
+    // zero confirmations. Never submit in that case.
     if !durable {
         let why = format!(
             "the accounting could not be written to disk when block {height} was found, so \
              that block's hold-back exists in memory only"
         );
+        let settlement = {
+            let mut p = plock(pool);
+            p.accounting_halt.get_or_insert_with(|| why.clone());
+            p.settlement.clone()
+        };
+        let saved = settlement
+            .ok_or_else(|| std::io::Error::other("no settlement lock"))
+            .and_then(|lock| {
+                lock.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .halt_for_block(height, &hash)
+            });
+        if let Err(error) = saved {
+            eprintln!(
+                "[block] ACCOUNTING HALTED. {why}. Cannot persist the emergency halt ({error}). Block NOT submitted."
+            );
+            return json!({"ok":false, "kind":"degraded", "err":"cannot persist block accounting or emergency halt; block not submitted"});
+        }
         eprintln!(
-            "[block] ACCOUNTING HALTED. {why}. The block itself is being submitted normally. \
-             No new share will be credited and no fresh payout will be planned until this pool \
-             is restarted with a writable state file; payouts already in flight keep resolving. \
-             Fix the disk first: a restart BEFORE the write succeeds reads a state file that \
-             never learned about height {height}, and the pool would then distribute that \
-             block's income at 0 confirmations."
+            "[block] ACCOUNTING HALTED. {why}. Submitting block {}. Repair storage and reconcile all affected blocks and payments per POOL-OPERATOR.md. Restarting alone will not clear the halt.",
+            hex::encode(hash)
         );
-        plock(pool).accounting_halt = Some(why);
     }
 
     // Phase 4 - no lock: serialize and submit the winning block. This is where
@@ -6834,6 +6869,7 @@ mod tests {
         let acc = a_wallet();
         Pool {
             node: String::new(),
+            settlement: None,
             payout: acc.readable().to_string(),
             acc,
             state_file: String::new(), // no disk: state_shot returns None
@@ -8806,12 +8842,17 @@ mod tests {
     #[test]
     fn a_block_whose_accounting_cannot_be_written_halts_the_money_and_still_ships_the_block() {
         let mut p = a_pool();
-        // A directory that does not exist, so `atomic_write` really fails and
-        // `flush_state` really returns false. Nothing here is simulated.
-        let dead = std::env::temp_dir()
-            .join("hbit-no-such-directory-a41f")
-            .join("pool.state.json");
-        p.state_file = dead.to_string_lossy().into_owned();
+        let wallet = std::env::temp_dir()
+            .join(format!("hbit-block-halt-{}", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let mut lock = acquire_settle_lock(&wallet).unwrap();
+        lock.prepare_for_blocks().unwrap();
+        p.settlement = Some(Arc::new(Mutex::new(lock)));
+        // Make the state path a directory. The emergency record is already
+        // allocated, but the normal atomic replacement must fail.
+        p.state_file = pool_state_path(&wallet);
+        std::fs::create_dir(&p.state_file).unwrap();
         // PERSIST is process-global and every other test in this binary shares
         // it. Start well past anything they can have recorded, or this snapshot
         // is waved through as already-landed and never attempts the write.
@@ -8839,6 +8880,38 @@ mod tests {
             why.contains(&height.to_string()),
             "the operator has to be told WHICH block: {why}"
         );
+        let hash = hex::encode(g.immature[0].hash);
+        drop(g);
+        drop(pool);
+        let error = acquire_settle_lock(&wallet)
+            .err()
+            .expect("restart must refuse");
+        assert!(error.to_string().contains(&hash));
+        let state = pool_state_path(&wallet);
+        std::fs::remove_dir(&state).unwrap();
+        std::fs::remove_file(format!("{state}.tmp.{}", std::process::id())).unwrap();
+        std::fs::remove_file(settle_lock_path(&wallet)).unwrap();
+    }
+
+    #[test]
+    fn no_block_is_submitted_when_neither_checkpoint_nor_halt_can_be_saved() {
+        let mut p = a_pool();
+        p.state_file = std::env::temp_dir()
+            .join(format!(
+                "hbit-no-directory-{}/absent.json",
+                std::process::id()
+            ))
+            .to_string_lossy()
+            .into_owned();
+        p.state_seq = 9_000_000;
+        p.network_target = [0xff; 32];
+        let height = p.tpl.height;
+        let pool = Arc::new(Mutex::new(p));
+        let result = handle_submission(&pool, W_A, height, [0x44u8; 32], 3, "test-peer");
+        assert_eq!(result["kind"], "degraded");
+        assert_eq!(result["ok"], false);
+        assert!(result.get("submit").is_none());
+        assert!(plock(&pool).accounting_halt.is_some());
     }
 
     #[test]

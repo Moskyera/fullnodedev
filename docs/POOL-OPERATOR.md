@@ -7,13 +7,29 @@ that is not yours**, so read the warnings below before you start it. Each one
 changes something an operator can see, and not knowing about it is how people
 lose coins or think the pool is broken.
 
-If you have not read `README-POOL.txt` yet, read that first. It is the short
-version of why you would run a pool at all. This file is what you keep open
-while you do.
+## Download HBIT 0.2.3 for Linux x86_64
 
-In a release download both programs are already built and sit next to the miner.
+Open the [HBIT pool releases](https://github.com/Moskyera/fullnodedev/releases?q=pool-v)
+and confirm the exact tag is published before downloading. HBIT ships separately
+from the desktop miner. Verify the archive before extracting it in a fresh directory.
+
+```sh
+set -eu
+tag=pool-v0.2.3
+archive="hbit-pool-linux-x86_64-$tag.tar.gz"
+base="https://github.com/Moskyera/fullnodedev/releases/download/$tag"
+curl --fail --location --remote-name "$base/$archive"
+curl --fail --location --remote-name "$base/$archive.sha256"
+gh attestation verify "$archive" --repo Moskyera/fullnodedev
+sha256sum --check "$archive.sha256"
+tar -xzf "$archive"
+cd hbit-pool-linux-x86_64
+```
+
+Read `POOL-README.md` and `DEPLOY.md` in the archive. Keep the existing
+wallet, accounting and settlement lock together when upgrading both programs.
 From a source checkout they live in the `hbit-pool` crate and are built with
-`cargo build --release -p hbit-pool`.
+`cargo build --locked --release -p hbit-pool`.
 
 Design background: **[COMMUNITY-POOL-DESIGN.md](COMMUNITY-POOL-DESIGN.md)**.
 The separate free-IP work relay (`hac-pool`) is **[PUBLIC-POOL.md](PUBLIC-POOL.md)**.
@@ -223,7 +239,34 @@ The lock is held by the operating system, so a crash or a kill releases it
 immediately. There is nothing to clean up by hand, and **deleting the
 `<wallet_file>.settle.lock` file does not release anything**: the lock belongs to
 the running process, not to the file, so removing it would only let two payers
-run at once. Both refusals say so themselves.
+run at once. Starting with 0.2.3, the file also preserves an emergency halt
+across restarts. Keep it with the accounting file, including in backups.
+
+### Recover from an accounting halt
+
+1. Stop the service and disable scheduled payouts. Save the logs and a private
+   backup of the wallet, `.state.json` and `.settle.lock` together. Keep the
+   original lock file. Earlier binaries ignore the halt, so keep both programs
+   on 0.2.3 or later.
+2. Repair storage and restore write access. Identify the first affected height
+   and hash in the refusal. Review every block submitted from that point onward,
+   including unresolved submissions, against a synced and independently checked
+   node. Reconcile all rewards, transaction fees, immature hold-backs, pending
+   transactions and miner debts with the ledger. A missing hold-back can pay
+   unconfirmed income. If any entry remains uncertain, leave the pool stopped.
+3. Only after reconciling, use the exact wallet path and first affected block's
+   full lowercase hash from the refusal. Run as the service account.
+
+   ```sh
+   ./hbit-pool-payout --acknowledge-reconciled-block /var/lib/hbit/pool/pool-wallet.key "$BLOCK_HASH"
+   ```
+
+   This offline command checks the exclusive lock, incident hash and basic ledger
+   structure, then syncs the writable ledger before clearing the halt. **The
+   operator verifies the chain and amounts.** Acknowledgment neither repairs
+   the ledger nor sends a transaction. If the record is damaged, preserve it
+   and seek help restoring a consistent backup.
+4. Review a dry run with the same wallet path before restarting the service.
 
 ### Correct procedure for a manual payout
 
@@ -407,9 +450,9 @@ clears. A halted pool credits no new share and plans no fresh payout, though
 payouts already in flight keep resolving; it reports the reason on `/terms` as
 `crediting_halt_reason`, and it tells connected miners to stop rather than let
 them burn power for credit it will not give. The node halt lifts by itself the
-moment the tip moves again; the accounting halt needs the disk fixed and the
-pool restarted. Why the two bounds differ, and what each halt does and does not
-cover, is [hbit-v2/MAINNET-SAFETY.md](hbit-v2/MAINNET-SAFETY.md).
+moment the tip moves again. The accounting halt requires the
+[recovery procedure](#recover-from-an-accounting-halt). What each halt covers
+is explained in [hbit-v2/MAINNET-SAFETY.md](hbit-v2/MAINNET-SAFETY.md).
 
 ### The listen address has to be usable
 

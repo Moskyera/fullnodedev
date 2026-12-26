@@ -302,19 +302,27 @@ impl MinerApp {
     fn dash_page_header(&self, ui: &mut egui::Ui, t: &Strings, d: &DashLabels) {
         let is_hacd = self.mining_kind == MiningKind::Hacd;
         let kind = if is_hacd { t.mining_hacd } else { t.mining_hac };
-        let backend = if is_hacd {
+        let backend = if is_hacd || self.gpu_presets[self.gpu_idx].slug == "none" {
             "CPU"
-        } else if self.use_cuda {
+        } else if self.cuda_backend_selected() {
             "CUDA GPU"
         } else {
             "OpenCL GPU"
         };
-        let profile = if is_hacd {
+        let profile = if is_hacd || self.gpu_presets[self.gpu_idx].slug == "none" {
             self.mode_label(self.mode_idx).to_string()
         } else {
             self.gpu_profile.clone()
         };
-        let subtitle = format!("{kind} · {backend} · {profile} · {}", d.live_telemetry);
+        let telemetry =
+            if crate::stats_poll::snapshot_is_live(&self.stats, crate::stats_poll::now_unix_ms()) {
+                d.live_telemetry
+            } else if self.stats.updated_unix_ms == 0 {
+                d.telemetry_never
+            } else {
+                self.miner_status_label()
+            };
+        let subtitle = format!("{kind} · {backend} · {profile} · {telemetry}");
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -668,17 +676,31 @@ impl MinerApp {
         ui.add_space(12.0);
 
         // Device identity.
-        let (device, bus) = if is_hacd {
+        let cpu_only = is_hacd || self.gpu_presets[self.gpu_idx].slug == "none";
+        let (device, bus) = if cpu_only {
             (
                 self.cpu_label(self.cpu_idx).to_string(),
-                format!("CPU · {}", t.mining_hacd),
+                format!(
+                    "CPU · {}",
+                    if is_hacd { t.mining_hacd } else { t.mining_hac }
+                ),
             )
         } else {
             (
-                self.gpu_label(self.gpu_idx).to_string(),
+                self.opencl_status
+                    .selected_name(self.platform_id, self.device_id)
+                    .filter(|_| self.opencl_status.has_usable_device())
+                    .map(|name| crate::shorten(name, 34))
+                    .unwrap_or_else(|| {
+                        format!("{} · {}", t.label_gpu, self.gpu_label(self.gpu_idx))
+                    }),
                 format!(
                     "{} · {} {} · Device {}",
-                    if self.use_cuda { "CUDA" } else { "OpenCL" },
+                    if self.cuda_backend_selected() {
+                        "CUDA"
+                    } else {
+                        "OpenCL"
+                    },
                     t.platform,
                     self.platform_id,
                     self.device_id
@@ -733,7 +755,7 @@ impl MinerApp {
         // thermal path it would freeze at exactly the moment the reading matters.
         let now_ms = crate::stats_poll::now_unix_ms();
         let live = crate::stats_poll::snapshot_is_live(s, now_ms);
-        let measured_temp = if is_hacd {
+        let measured_temp = if cpu_only {
             None
         } else {
             crate::stats_poll::live_gpu_temp_c(s, now_ms)
@@ -741,17 +763,13 @@ impl MinerApp {
         let (fraction, centre, caption, too_hot) = if let Some(temp) = measured_temp {
             let (filled, centre, over_limit) = temperature_gauge(temp, self.max_temp_c);
             (Some(filled), centre, d.gauge_temp, over_limit)
-        } else if is_hacd {
+        } else if cpu_only {
             let configured = self.configured_cpu_threads();
             // The configured count is the panel's own and always true. The
             // active count is the worker's, so it is used only while its
             // snapshot is current.
-            let active = if live && s.active_cpu_threads > 0 {
-                s.active_cpu_threads
-            } else {
-                configured
-            };
-            if configured > 0 {
+            let active = s.active_cpu_threads;
+            if live && configured > 0 {
                 (
                     Some(active as f32 / configured as f32),
                     format!("{active}"),
@@ -804,7 +822,7 @@ impl MinerApp {
             });
         });
 
-        if say_no_sensor_answered(is_hacd, live, measured_temp) {
+        if say_no_sensor_answered(cpu_only, live, measured_temp) {
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new(d.temp_no_sensor)
@@ -834,7 +852,7 @@ impl MinerApp {
             ui.vertical(|ui| {
                 ui.set_width(half);
                 ui.spacing_mut().item_spacing.y = 6.0;
-                dashboard::guard_dot(ui, self.max_temp_c > 0, d.guard_thermal);
+                dashboard::guard_dot(ui, !cpu_only && self.max_temp_c > 0, d.guard_thermal);
                 dashboard::guard_dot(
                     ui,
                     self.restart_attempts < MAX_RESTART_ATTEMPTS
@@ -847,7 +865,7 @@ impl MinerApp {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 // The panel always writes oom_fallback = true into the worker
                 // config, so this dot reports a setting it controls.
-                dashboard::guard_dot(ui, !is_hacd, d.guard_oom);
+                dashboard::guard_dot(ui, !cpu_only, d.guard_oom);
                 dashboard::guard_dot(ui, self.pause_unprofitable && !is_hacd, d.guard_profit);
             });
         });
@@ -884,12 +902,18 @@ impl MinerApp {
         let s = &self.stats;
         let is_hacd = self.mining_kind == MiningKind::Hacd;
         let mut rows = Vec::new();
-        if is_hacd {
+        let live = crate::stats_poll::snapshot_is_live(s, crate::stats_poll::now_unix_ms());
+        let watts = if live {
+            format!("{:.0} W", s.watts)
+        } else {
+            t.dash_no_data.to_string()
+        };
+        if is_hacd || self.gpu_presets[self.gpu_idx].slug == "none" {
             let configured = self.configured_cpu_threads();
-            let active = if s.active_cpu_threads > 0 {
-                s.active_cpu_threads
+            let active = if live {
+                s.active_cpu_threads.to_string()
             } else {
-                configured
+                t.dash_no_data.to_string()
             };
             rows.push((
                 t.stat_cpu_threads.to_string(),
@@ -897,7 +921,7 @@ impl MinerApp {
             ));
             // HACD is CPU-only: there is no GPU board to measure, so this row
             // is always the configured per-thread estimate and says so.
-            rows.push((t.stat_power.to_string(), format!("{:.0} W", s.watts)));
+            rows.push((t.stat_power.to_string(), watts));
             rows.push((
                 t.dash_detail_wallet.to_string(),
                 if self.wallet.trim().is_empty() {
@@ -916,7 +940,7 @@ impl MinerApp {
                 format!("{}°C", self.max_temp_c)
             },
         ));
-        rows.push((self.power_label(t).to_string(), format!("{:.0} W", s.watts)));
+        rows.push((self.power_label(t).to_string(), watts));
         // The card's own reading, on its own row, whenever one exists. On a rig
         // with CPU assist the total above is honestly labelled an estimate, and
         // this is where the part that really was measured stays visible.

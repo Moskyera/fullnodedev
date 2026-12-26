@@ -115,18 +115,20 @@ settlement from distributing a whole subsidy at zero confirmations.
 Now a failed write on the block path sets `accounting_halt`, which no template
 change can clear.
 
-**The block is still submitted.** It is irreplaceable, the chain does not care
-what the pool managed to write to disk, and refusing to submit would turn a
-bookkeeping failure into a certain loss of the entire reward. What stops is the
-movement of money.
+Starting with 0.2.3 the server reserves a 96-byte record in the existing
+exclusive settlement lock before accepting work. If the block checkpoint
+fails, the server writes the first affected height and hash in place and
+syncs that record before submitting. If both writes fail the block is withheld
+and its reward may be lost. An unrecorded submission could otherwise be paid
+out at zero confirmations.
 
-### The limit of this, stated plainly
-
-`accounting_halt` is not persisted. If the pool is restarted before the disk is
-fixed, it reads a state file that never learned about the block, and it will
-distribute that block's income at zero confirmations. A second write to the same
-full disk would fail too, so this is not closed by a patch; it closes when the
-ledger itself becomes durable. The operator message says so in as many words.
+Both settlement programs refuse a recorded halt or damaged record on restart.
+Earlier versions ignore the record. Keep the lock and ledger together, and
+upgrade both programs together. Deleting the lock or restoring an older copy
+can erase a halt. A zero-length legacy lock is accepted for upgrades.
+Follow [operator recovery](../POOL-OPERATOR.md#recover-from-an-accounting-halt)
+after repairing storage. The operator is responsible for matching every
+affected block and payment to the chain.
 
 ## What is NOT implemented
 

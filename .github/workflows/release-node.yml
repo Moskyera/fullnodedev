@@ -136,7 +136,7 @@ jobs:
           (cd dist-node && sha256sum -c ./*.tar.gz.sha256)
           root=dist-node/hpay-compatible-hacash-fullnode-linux-x86_64
           test -x "$root/hacash"
-          mapfile -t files < <(find "$root" -maxdepth 1 -type f -printf '%f\n' | sort)
+          mapfile -t files < <(find "$root" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
           expected=(README.txt SOURCE-COMMIT.txt VERSION.txt hacash hacash.config.ini.example)
           [[ "${files[*]}" == "${expected[*]}" ]]
 
@@ -194,6 +194,11 @@ jobs:
             This is the same CPU-only `hacash` fullnode binary used by the full
             miner package. It does not change Hacash consensus and it does not
             include mining workers, a pool, a wallet or private keys.
+
+            HPAY.2 reports database version, tip freshness and established
+            peer counts at `/query/capabilities` and improves transaction relay.
+            Keep the operator's DB8 data directory separate from the DB1 node
+            included with HPAY Wallet 1.1. Back up data before upgrading.
 
             Verify the GitHub build attestation before running an archive:
 

@@ -5,6 +5,8 @@
 
 pub mod difficulty;
 pub mod pool_core;
+mod recovery;
+pub use recovery::acknowledge_block_reconciliation;
 
 use difficulty::ChainParams;
 
@@ -1759,7 +1761,8 @@ pub fn settle_lock_path(wallet_file: &str) -> String {
 /// long as the value lives. The OS releases it if the holder dies, so a crash
 /// can never wedge payouts the way a hand-rolled PID file would.
 pub struct SettleLock {
-    _file: std::fs::File,
+    file: std::fs::File,
+    path: String,
 }
 
 /// Take the wallet's settlement lock, or fail if another process holds it.
@@ -1769,17 +1772,25 @@ pub struct SettleLock {
 /// (a payout sitting in the mempool does not reduce it) and each pays the same
 /// PPLNS window - a real double payout of the pool's distributable balance.
 pub fn acquire_settle_lock(wallet_file: &str) -> std::io::Result<SettleLock> {
+    let mut lock = acquire_raw_settle_lock(wallet_file, true)?;
+    lock.check_accounting()?;
+    Ok(lock)
+}
+
+fn acquire_raw_settle_lock(wallet_file: &str, create: bool) -> std::io::Result<SettleLock> {
     let path = settle_lock_path(wallet_file);
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .create(true)
+        .create(create)
         .truncate(false)
         .open(&path)?;
     // Call it as a trait function so it can never be confused with a same-named
     // inherent method on File.
     fs2::FileExt::try_lock_exclusive(&file)?;
-    Ok(SettleLock { _file: file })
+    let lock = SettleLock { file, path };
+    lock.check_path()?;
+    Ok(lock)
 }
 
 /// Is this string a payable Hacash address (normal single-key PRIVAKEY)?

@@ -38,6 +38,12 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch
 
+      - name: Match the published tag to the HBIT crate
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -er '.packages[] | select(.name == "hbit-pool") | .version')
+          [[ "$RELEASE_REF_NAME" == "pool-v$version" ]] || { echo "Tag does not match hbit-pool version $version"; exit 1; }
+
       - name: Cache cargo
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
@@ -92,6 +98,8 @@ jobs:
           cp deploy/hbit-wait-for-node.sh "$pooldir/"
           cp deploy/README.md "$pooldir/DEPLOY.md"
           cp docs/POOL-OPERATOR.md docs/POOL-README.md "$pooldir/"
+          cp docs/COMMUNITY-POOL-DESIGN.md docs/PUBLIC-POOL.md hbit-pool/hbit-pool.example.ini "$pooldir/"
+          git rev-parse HEAD > "$pooldir/SOURCE-COMMIT.txt"
           # Kept under its repository name: POOL-OPERATOR.md links into it with a
           # relative path, and the archive is flat, so renaming the directory
           # here silently breaks that link for everyone who reads the shipped copy.
@@ -115,6 +123,7 @@ jobs:
             test -x "$d/$f" || { echo "missing or not executable: $f"; exit 1; }
           done
           for f in hacash.config.ini.example DEPLOY.md POOL-OPERATOR.md POOL-README.md \
+                   hbit-pool.example.ini SOURCE-COMMIT.txt VERSION.txt \
                    hbit-v2/MAINNET-SAFETY.md \
                    systemd/hacash-node.service systemd/hbit-pool.service; do
             test -f "$d/$f" || { echo "missing: $f"; exit 1; }
@@ -127,6 +136,8 @@ jobs:
             || { echo "the shipped node config must have an EMPTY reward"; exit 1; }
           ./"$d"/hbit-pool-server --help > /dev/null
           ./"$d"/hbit-pool-payout --help > /dev/null
+          ./"$d"/hbit-pool-payout --help | grep -F -- '--acknowledge-reconciled-block'
+          (cd dist && sha256sum --check ./*.tar.gz.sha256)
 
       - name: Upload artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -151,8 +162,19 @@ jobs:
       - name: Download artifacts
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
+          name: hbit-pool-linux-x86_64
           path: release-assets
-          merge-multiple: true
+
+      - name: Verify the exact versioned archive before attestation
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          archive="hbit-pool-linux-x86_64-$RELEASE_REF_NAME.tar.gz"
+          test "$(find . -mindepth 1 | wc -l)" -eq 2
+          test -f "$archive" && test -f "$archive.sha256"
+          test "$(sha256sum "$archive")" = "$(cat "$archive.sha256")"
+          test "$(tar -xOzf "$archive" hbit-pool-linux-x86_64/VERSION.txt)" = "$RELEASE_REF_NAME"
+          test "$(tar -xOzf "$archive" hbit-pool-linux-x86_64/SOURCE-COMMIT.txt)" = "$GITHUB_SHA"
 
       # Runs BEFORE the release is created: a package that cannot be attested
       # must never reach an operator. The .sha256 beside the archive only detects
@@ -181,6 +203,7 @@ jobs:
           # who clicked "Download Full package" while the API was unreachable
           # landed on server software instead.
           make_latest: false
+          fail_on_unmatched_files: true
           files: release-assets/*
           body: |
             ## HBIT pool - Linux x86_64 - By Mosky
@@ -191,13 +214,23 @@ jobs:
             [miner releases](https://github.com/${{ github.repository }}/releases?q=v&expanded=true)
             instead.
 
-            The pool is versioned and released on its own, so a fix to the thing
-            that holds your miners' money does not wait for a miner release.
+            Upgrade both programs together and preserve the wallet, ledger and
+            settlement lock. Version 0.2.3 records an emergency accounting halt
+            in the lock before submitting a block whose checkpoint failed. If
+            neither record can be saved, the block is withheld. Review the
+            recovery procedure in `POOL-OPERATOR.md` before restarting.
 
             ### Install
 
             ```
-            tar xzf hbit-pool-linux-x86_64-*.tar.gz
+            set -eu
+            archive="hbit-pool-linux-x86_64-${{ github.ref_name }}.tar.gz"
+            base="https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}"
+            curl -fLO "$base/$archive"
+            curl -fLO "$base/$archive.sha256"
+            gh attestation verify "$archive" --repo ${{ github.repository }}
+            sha256sum --check "$archive.sha256"
+            tar xzf "$archive"
             cd hbit-pool-linux-x86_64
             ./SETUP-POOL.sh
             ```
