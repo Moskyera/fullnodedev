@@ -9,9 +9,14 @@ listed in SOURCE-COMMIT.txt. GitHub build provenance is issued by Moskyera/fulln
    The mainnet configuration is included. Do not reuse legacy settings, a
    DB8 directory, or the database of a running wallet. Leave HACASH_DATA_DIR
    unset. Use a separate port if another program is already using 8080.
-3. Windows: double-click fullnode.exe, or run .\fullnode.exe in PowerShell.
-   Linux: chmod u+x fullnode
-          ./fullnode
+3. Windows: double-click START-NODE.bat.
+   Linux: bash START-NODE.sh
+   Always use the launcher. It sets HACASH_DB_SYNC=1 to keep synchronous writes enabled.
+   The default data folder is bin/hacash_mainnet_db1. Do not run two copies.
+   If initial sync is busy, Ctrl+C can take a minute to complete.
+   If the node reports a storage mismatch, stop and preserve the original
+   database. Re-extract into a new folder for a fresh sync. Never remove
+   verification checks or reuse a damaged directory.
 4. Visit http://127.0.0.1:8080/status on this computer. Expect chain_id 0.
    Check for peers and increasing height. Initial sync can take time. Check
    the tip height and hash against an independent source before using funds.

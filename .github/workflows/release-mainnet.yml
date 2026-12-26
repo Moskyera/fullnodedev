@@ -1,7 +1,7 @@
 name: Release Hacash mainnet DB1
 on:
   push:
-    tags: ["mainnet-v1.4.1"]
+    tags: ["mainnet-v1.4.1-2"]
 permissions:
   contents: read
 jobs:
@@ -26,7 +26,7 @@ jobs:
         working-directory: upstream-db1
         run: cargo build --locked --release -p app --bin fullnode
       - name: Test the actual binary on loopback and package
-        run: python scripts/mainnet-node/package.py upstream-db1 mainnet-v1.4.1
+        run: python scripts/mainnet-node/package.py upstream-db1 mainnet-v1.4.1-2
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: mainnet-${{ matrix.os }}
@@ -49,8 +49,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(find . -type f | wc -l)" -eq 4
-          sha256sum --check hacash-fullnode-windows-x64-mainnet-v1.4.1.zip.sha256
-          sha256sum --check hacash-fullnode-linux-x86_64-mainnet-v1.4.1.tar.gz.sha256
+          sha256sum --check hacash-fullnode-windows-x64-mainnet-v1.4.1-2.zip.sha256
+          sha256sum --check hacash-fullnode-linux-x86_64-mainnet-v1.4.1-2.tar.gz.sha256
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
         with:
           subject-path: |
@@ -58,8 +58,8 @@ jobs:
             release-assets/*.tar.gz
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
-          tag_name: mainnet-v1.4.1
-          name: Hacash mainnet 1.4.1 | DB1 | Windows and Linux x64
+          tag_name: mainnet-v1.4.1-2
+          name: Hacash mainnet 1.4.1 build 2 | DB1 | Windows and Linux x64
           make_latest: false
           fail_on_unmatched_files: true
           files: release-assets/*
@@ -67,7 +67,7 @@ jobs:
             Moskyera distribution built from [hacash/fullnode at a22f762](https://github.com/hacash/fullnode/commit/a22f7622971c9f514d2798e6738b2d88303725c4) using the locked sled backend. This is the protocol used by the HPAY 1.1 Full wallet.
 
             Verify the checksum and run `gh attestation verify FILENAME --repo Moskyera/fullnodedev`.
-            Extract into a fresh writable folder. Start `fullnode.exe` on Windows or `./fullnode` on Linux.
+            Extract into a fresh writable folder. Start `START-NODE.bat` on Windows or `bash START-NODE.sh` on Linux. The launcher enables synchronous writes.
             Check `http://127.0.0.1:8080/status` for mainnet chain ID 0, connected peers and increasing height.
             Mainnet validation is on, mining is off and the HTTP API stays on loopback.
 

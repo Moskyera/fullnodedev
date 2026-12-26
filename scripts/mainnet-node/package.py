@@ -45,6 +45,7 @@ def smoke(exe, ini):
         with (folder / "hacash.config.ini").open("w", encoding="ascii") as out:
             config.write(out)
         env = {k:v for k,v in os.environ.items() if not k.startswith("HACASH_")}
+        env["HACASH_DB_SYNC"] = "1"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with subprocess.Popen([str(local)], cwd=tmp, env=env) as proc:
             try:
@@ -69,7 +70,7 @@ def smoke(exe, ini):
 def main():
     source = Path(sys.argv[1]).resolve()
     assert subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip() == UPSTREAM
-    assert sys.argv[2] == "mainnet-v1.4.1" and __debug__
+    assert sys.argv[2] == "mainnet-v1.4.1-2" and __debug__
     exe = source / "target/release" / EXE
     ini = (ROOT / "mainnet-configs/hacash-db1.ini.example").read_text(encoding="ascii")
     smoke(exe, ini)
@@ -79,10 +80,14 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / name
         folder.mkdir()
-        shutil.copy2(exe, folder / EXE)
+        (folder / "bin").mkdir()
+        shutil.copy2(exe, folder / "bin" / EXE)
+        launcher = "START-NODE.bat" if WIN else "START-NODE.sh"
+        shutil.copy2(Path(__file__).with_name(launcher), folder / launcher)
+        (folder / launcher).chmod(0o755)
         shutil.copy2(Path(__file__).with_name("README.txt"), folder)
         (folder / "SOURCE-COMMIT.txt").write_text(UPSTREAM+"\n",encoding="ascii")
-        (folder / "hacash.config.ini").write_text(ini,encoding="ascii")
+        (folder / "hacash-db1.ini").write_text(ini,encoding="ascii")
         archive = Path(shutil.make_archive(str(out / f"{name}-{sys.argv[2]}"),"zip" if WIN else "gztar",tmp,name))
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     Path(str(archive)+".sha256").write_text(f"{digest}  {archive.name}\n",encoding="ascii")
