@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use crate::hash_util::hash_more_power;
 
-#[cfg(feature = "ocl")]
-use crate::gpu_oom::GpuBatchError;
-#[cfg(any(feature = "ocl", feature = "cuda"))]
+#[cfg(any(feature = "ocl", feature = "cuda", test))]
+use crate::gpu_oom::GpuQuarantine;
+#[cfg(any(feature = "ocl", feature = "cuda", test))]
 use crate::mining_runtime::MiningRuntimeState;
 #[cfg(feature = "ocl")]
 use crate::opencl_gpu::OpenclGpuHandle;
@@ -36,9 +36,8 @@ pub struct CudaFailureAction {
 
 /// Decide what to do about a failed CUDA batch from the fault class.
 ///
-/// Whether the card is parked is NOT decided here: both backends now defer to the
-/// shared [`crate::gpu_oom::GpuQuarantine`], which needs the failures to persist in
-/// count AND in time, and which re-probes instead of latching the card off.
+/// The shared [`crate::gpu_oom::GpuQuarantine`] handles transient faults separately
+/// from CPU verification failures.
 #[cfg(any(feature = "cuda", test))]
 pub fn cuda_failure_action(sticky: bool) -> CudaFailureAction {
     CudaFailureAction {
@@ -324,7 +323,8 @@ pub fn cpu_batch_fallback(
     }
 }
 
-/// Recover a bounded prefix after an OpenCL failure and skip the rest of the failed window.
+/// Recover a bounded prefix after a transient fault. The worker advances by
+/// exactly the prefix covered here and resumes with the unprocessed remainder.
 #[cfg(any(feature = "ocl", feature = "cuda", test))]
 fn cpu_gpu_error_recovery(
     height: u64,
@@ -338,6 +338,42 @@ fn cpu_gpu_error_recovery(
         block_intro,
         nonce_start,
         nonce_space.min(GPU_ERROR_CPU_RECOVERY_NONCES),
+        cpu_mine,
+    )
+}
+
+/// Wrong results must never be treated like an allocation error. Quarantine
+/// only this device and discard the entire untrusted batch, including shares.
+#[cfg(any(feature = "ocl", feature = "cuda", test))]
+fn reject_gpu_output(
+    quarantine: &GpuQuarantine,
+    runtime: &MiningRuntimeState,
+    device: &str,
+    reason: &str,
+) {
+    if quarantine.record_integrity_failure() {
+        runtime.record_gpu_error_event();
+        wlogerr!(
+            "{device} GPU integrity error. Device disabled for this session. Limited CPU recovery active. For CPU-only mining, stop and choose No GPU with at least one CPU thread. Rejected batch. {reason}"
+        );
+    }
+}
+
+/// Keep a disabled device's existing thread responsive without turning it into
+/// a full CPU miner. No GPU or runtime lock is held during the wait. The main
+/// loop checks stop, thermal pause and template changes between these batches.
+#[cfg(any(feature = "ocl", feature = "cuda", test))]
+fn cpu_integrity_recovery(
+    ctx: &BatchCtx,
+    cpu_mine: &dyn Fn(u64, Vec<u8>, u32, u32) -> (u32, [u8; 32]),
+    wait: impl FnOnce(std::time::Duration),
+) -> BatchResult {
+    wait(std::time::Duration::from_millis(500));
+    cpu_batch_fallback(
+        ctx.height,
+        ctx.block_intro.clone(),
+        ctx.nonce_start,
+        ctx.nonce_space.min(64),
         cpu_mine,
     )
 }
@@ -391,10 +427,10 @@ impl BlockMinerBackend for OpenclBlockBackend {
         ctx: &BatchCtx,
         cpu_mine: &dyn Fn(u64, Vec<u8>, u32, u32) -> (u32, [u8; 32]),
     ) -> BatchResult {
-        // Quarantined, not disabled: the card is parked for a growing interval and
-        // re-probed automatically, so a driver reset or a thermal excursion no
-        // longer costs the whole session's GPU income.
         if self.gpu.quarantine_blocks_batch() {
+            if self.gpu.quarantine.integrity_failed() {
+                return cpu_integrity_recovery(ctx, cpu_mine, std::thread::sleep);
+            }
             return cpu_gpu_error_recovery(
                 ctx.height,
                 ctx.block_intro.clone(),
@@ -434,6 +470,9 @@ impl BlockMinerBackend for OpenclBlockBackend {
                 wlogerr!("[efficiency] GPU batch failed: {}", e.display());
                 self.gpu
                     .on_batch_error(e, self.oom_fallback, ctx.configured_wg, &self.runtime);
+                if self.gpu.quarantine.integrity_failed() {
+                    return cpu_integrity_recovery(ctx, cpu_mine, std::thread::sleep);
+                }
                 cpu_gpu_error_recovery(
                     ctx.height,
                     ctx.block_intro.clone(),
@@ -467,22 +506,13 @@ impl BlockMinerBackend for OpenclBlockBackend {
                 let shares = match verified {
                     Ok(shares) => shares,
                     Err(message) => {
-                        let integrity_error =
-                            GpuBatchError::Other(format!("GPU integrity error: {message}"));
-                        wlogerr!("[OpenCL] {}", integrity_error.display());
-                        self.gpu.on_batch_error(
-                            integrity_error,
-                            false,
-                            ctx.configured_wg,
+                        reject_gpu_output(
+                            &self.gpu.quarantine,
                             &self.runtime,
+                            &format!("[OpenCL] device {}", self.gpu.device_label()),
+                            &message,
                         );
-                        return cpu_gpu_error_recovery(
-                            ctx.height,
-                            ctx.block_intro.clone(),
-                            ctx.nonce_start,
-                            ctx.nonce_space,
-                            cpu_mine,
-                        );
+                        return cpu_integrity_recovery(ctx, cpu_mine, std::thread::sleep);
                     }
                 };
                 let (_, share_overflow) =
@@ -528,6 +558,9 @@ impl BlockMinerBackend for CudaBlockBackend {
         // hot or memory-pressured NVIDIA card steps down smoothly instead of
         // running full tilt until the hard thermal pause.
         if self.cuda.quarantine_blocks_batch() {
+            if self.cuda.quarantine.integrity_failed() {
+                return cpu_integrity_recovery(ctx, cpu_mine, std::thread::sleep);
+            }
             // The card is parked for a growing backoff (see the alert below) and
             // will be re-probed automatically. Keep the bounded CPU recovery so
             // the miner still makes progress without hammering a sick device.
@@ -617,24 +650,13 @@ impl BlockMinerBackend for CudaBlockBackend {
                 let shares = match verified {
                     Ok(shares) => shares,
                     Err(message) => {
-                        wlogerr!("[CUDA] GPU integrity error: {message}");
-                        self.runtime.record_gpu_error_event();
-                        // A card returning hashes the CPU cannot reproduce is as
-                        // dead as one that fails to launch, so it shares the same
-                        // budget.
-                        let report = self.cuda.note_batch_failure();
-                        self.cuda.record_error();
-                        self.cuda.announce_quarantine(
-                            &report,
-                            "The card is returning hashes the CPU cannot reproduce; check for an overclock, bad memory or a failing driver.",
+                        reject_gpu_output(
+                            &self.cuda.quarantine,
+                            &self.runtime,
+                            &format!("[CUDA] device {}", self.cuda.miner.device_index()),
+                            &message,
                         );
-                        return cpu_gpu_error_recovery(
-                            ctx.height,
-                            ctx.block_intro.clone(),
-                            ctx.nonce_start,
-                            ctx.nonce_space,
-                            cpu_mine,
-                        );
+                        return cpu_integrity_recovery(ctx, cpu_mine, std::thread::sleep);
                     }
                 };
                 // Clean batch: ramp effective work-groups back toward the max.
@@ -721,8 +743,7 @@ mod tests {
 
         // CUDA used to disable the card on a bare count, with no at-floor and no
         // elapsed-time precondition, and with no way back short of a restart.
-        // Both backends now share this policy, so a fast burst is survivable and a
-        // real fault is only ever a timed quarantine.
+        // Both backends now share this policy for transient execution errors.
         let quarantine = GpuQuarantine::new();
         let start = Instant::now();
         for i in 0..GPU_QUARANTINE_MIN_FAILURES * 2 {
@@ -782,6 +803,53 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn rejected_output_counts_once_and_paces_only_cpu_work() {
+        use std::cell::Cell;
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::time::Duration;
+
+        let q = GpuQuarantine::new();
+        let runtime = MiningRuntimeState::new(1, 0);
+        for _ in 0..2 {
+            reject_gpu_output(&q, &runtime, "[OpenCL] device 0:0", "test failure");
+        }
+        assert!(q.integrity_failed());
+        assert_eq!(runtime.gpu_errors.load(Relaxed), 1);
+        assert_eq!(runtime.active_cpu_assist.load(Relaxed), 0);
+        let mut ctx = BatchCtx {
+            height: 7,
+            block_intro: vec![0; BLOCK_INTRO_BYTES],
+            nonce_start: 23,
+            nonce_space: 1_000_000,
+            configured_wg: 1,
+            localsize: 256,
+            unitsize: 1,
+            thermal_wg_cap: None,
+            share_target: Some([255; 32]),
+        };
+        for (start, remaining, covered) in [(23, 1_000_000, 64), (87, 5, 5)] {
+            ctx.nonce_space = remaining;
+            let waited = Cell::new(Duration::ZERO);
+            let batch = cpu_integrity_recovery(
+                &ctx,
+                &|_, _, first, count| {
+                    assert_eq!(waited.get(), Duration::from_millis(500));
+                    assert_eq!((first, count), (start, covered));
+                    (first, [42; 32])
+                },
+                |duration| waited.set(duration),
+            );
+            assert_eq!(batch.head_nonce, start);
+            assert_eq!(batch.result_hash, [42; 32]);
+            assert_eq!(batch.gpu_nonce_space, 0);
+            assert_eq!(batch.cpu_nonce_space, covered);
+            assert!(batch.shares.is_empty());
+            assert_eq!(batch.share_overflow, 0);
+            ctx.nonce_start += batch.cpu_nonce_space;
+        }
     }
 
     #[test]

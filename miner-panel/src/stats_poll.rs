@@ -227,7 +227,17 @@ impl MinerApp {
             format!("{exit_text}: {}", self.last_worker_log)
         };
 
-        if self.restart_attempts < MAX_RESTART_ATTEMPTS {
+        // A replacement worker would silently clear the device quarantine.
+        // Only a deliberate Start by the operator may create a fresh session.
+        if crate::dashboard::live().events.gpu_integrity_failed() {
+            self.restart_worker = None;
+            self.restart_attempts = 0;
+            self.status_msg = format!(
+                "{}. {}",
+                t.miner_exited,
+                crate::i18n::dash_labels(self.lang).gpu_integrity_warning
+            );
+        } else if self.restart_attempts < MAX_RESTART_ATTEMPTS {
             self.restart_attempts += 1;
             let delay = Duration::from_secs(3 * self.restart_attempts as u64);
             let worker = self.worker_exe().to_path_buf();
@@ -315,10 +325,11 @@ impl MinerApp {
                 self.status_msg = t.block_found.to_string();
             } else if line.contains("cannot get block data") {
                 self.status_msg = t.fullnode_not_ready.to_string();
-            } else if line.contains("OpenCL error")
-                || line.contains("GPU batch failed")
-                || line.contains("CL_OUT_OF")
-            {
+            } else if crate::dashboard::is_gpu_integrity_error(&line) {
+                self.status_msg = crate::i18n::dash_labels(self.lang)
+                    .gpu_integrity_warning
+                    .to_string();
+            } else if crate::dashboard::classify(&line).is_some_and(|kind| kind.is_gpu_failure()) {
                 self.status_msg = format!("{} {line}", t.worker_error_prefix);
             }
         }

@@ -86,6 +86,7 @@ impl CudaMiningResources {
     pub fn quarantine_blocks_batch(&self) -> bool {
         match self.quarantine.gate(std::time::Instant::now()) {
             crate::gpu_oom::GpuGate::Run => false,
+            crate::gpu_oom::GpuGate::IntegrityFailed => true,
             crate::gpu_oom::GpuGate::Skip {
                 level,
                 retry_in,

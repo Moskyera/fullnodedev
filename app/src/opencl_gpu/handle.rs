@@ -10,7 +10,7 @@ use crate::gpu_oom::{
 use crate::mining_runtime::MiningRuntimeState;
 use crate::opencl_diag::OpenClScan;
 
-use super::init::initialize_opencl;
+use super::init::initialize_opencl_with_report;
 use super::resources::{OpenCLResources, soft_recover_opencl};
 
 #[derive(Clone)]
@@ -52,11 +52,8 @@ pub struct OpenclGpuHandle {
     /// rebuild must NOT reset, otherwise a card that rebuilds every few errors is
     /// retried forever with no alert.
     consecutive_errors: AtomicU32,
-    /// Time-based quarantine with exponential backoff and automatic re-probe. It
-    /// replaces the old write-once session latch, which had no clearing path: a
-    /// card that failed 20 batches during a driver reset stayed off until someone
-    /// restarted the process. Identical policy to the CUDA backend.
-    quarantine: GpuQuarantine,
+    /// Transient faults back off. A verified integrity fault lasts the session.
+    pub(crate) quarantine: GpuQuarantine,
     cached_scan: Mutex<Option<OpenClScan>>,
 }
 
@@ -77,6 +74,10 @@ impl OpenclGpuHandle {
         })
     }
 
+    pub(crate) fn device_label(&self) -> String {
+        format!("{}:{}", self.snapshot.platform_id, self.snapshot.device_id)
+    }
+
     /// Gate one batch. True while this device is quarantined and must not be given
     /// work; the caller mines the bounded CPU recovery window instead. When the
     /// backoff expires this rebuilds the context at floor work_groups and lets one
@@ -84,6 +85,7 @@ impl OpenclGpuHandle {
     pub fn quarantine_blocks_batch(&self) -> bool {
         match self.quarantine.gate(std::time::Instant::now()) {
             GpuGate::Run => false,
+            GpuGate::IntegrityFailed => true,
             GpuGate::Skip {
                 level,
                 retry_in,
@@ -103,6 +105,9 @@ impl OpenclGpuHandle {
                 total_failures,
             } => {
                 let wg = self.prepare_reprobe();
+                if self.quarantine.integrity_failed() {
+                    return true;
+                }
                 wlogln!(
                     "[OpenCL] GPU quarantine (level {level}, {total_failures} failed batches) expired: re-probing the device at work_groups={wg}."
                 );
@@ -112,8 +117,7 @@ impl OpenclGpuHandle {
     }
 
     /// Compatibility name for [`Self::quarantine_blocks_batch`], kept for the
-    /// diamond worker's call site. There is no longer a permanent "disabled"
-    /// state: this is true only while the device is inside a backoff window.
+    /// diamond worker's call site.
     pub fn gpu_is_disabled(&self) -> bool {
         self.quarantine_blocks_batch()
     }
@@ -147,7 +151,7 @@ impl OpenclGpuHandle {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(scan) = scan {
-            match rebuild_opencl_gpu(&self.snapshot, floor, &scan) {
+            match rebuild_opencl_gpu(self, floor, &scan) {
                 Ok(new_res) => {
                     let synced_wg = new_res.workgroups;
                     *res = new_res;
@@ -267,7 +271,7 @@ impl OpenclGpuHandle {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             if let Some(scan) = scan {
-                match rebuild_opencl_gpu(&self.snapshot, rebuild_wg, &scan) {
+                match rebuild_opencl_gpu(self, rebuild_wg, &scan) {
                     Ok(new_res) => {
                         let synced_wg = new_res.workgroups;
                         *res = new_res;
@@ -326,7 +330,7 @@ impl OpenclGpuHandle {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let rebuilt = match scan {
-            Some(scan) => rebuild_opencl_gpu(&self.snapshot, want, &scan),
+            Some(scan) => rebuild_opencl_gpu(self, want, &scan),
             None => Err("no cached OpenCL scan".to_string()),
         };
         match rebuilt {
@@ -358,12 +362,14 @@ impl OpenclGpuHandle {
 }
 
 fn rebuild_opencl_gpu(
-    snapshot: &OpenclGpuSnapshot,
+    handle: &OpenclGpuHandle,
     workgroups: u32,
     scan: &OpenClScan,
 ) -> std::result::Result<OpenCLResources, String> {
+    let snapshot = &handle.snapshot;
     let device_ids = snapshot.device_id.to_string();
-    let mut devices = initialize_opencl(
+    let mut integrity_failed = false;
+    let mut devices = initialize_opencl_with_report(
         snapshot.diamond_mining,
         &snapshot.opencldir,
         &snapshot.platform_id,
@@ -373,7 +379,12 @@ fn rebuild_opencl_gpu(
         &snapshot.unitsize,
         Some(scan),
         true,
+        &mut integrity_failed,
     );
+    if integrity_failed {
+        handle.quarantine.record_integrity_failure();
+        return Err("device failed CPU verification and is disabled for this session".into());
+    }
     if devices.is_empty() {
         return Err("OpenCL reinit returned no devices".into());
     }

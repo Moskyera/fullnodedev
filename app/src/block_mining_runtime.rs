@@ -33,7 +33,9 @@ use super::PoWorkConf;
 #[cfg(feature = "cuda")]
 use super::CudaMiningResources;
 #[cfg(feature = "ocl")]
-use crate::opencl_gpu::{OpenclGpuHandle, initialize_opencl, opencl_snapshot_from_resource};
+use crate::opencl_gpu::{
+    OpenclGpuHandle, initialize_opencl_with_report, opencl_snapshot_from_resource,
+};
 
 const HASH_WIDTH: usize = 32;
 /// A real difficulty target never comes anywhere near this many leading zero
@@ -1350,7 +1352,7 @@ fn sleep_unless_stopped(
     }
 }
 
-fn build_gpu_backends(cnf: &PoWorkConf) -> Vec<MinerBackend> {
+fn build_gpu_backends(cnf: &PoWorkConf, _integrity_failed: &mut bool) -> Vec<MinerBackend> {
     // Both arms below are cfg-gated, so a build with neither GPU feature enabled
     // never mutates this.
     #[allow(unused_mut)]
@@ -1382,7 +1384,7 @@ fn build_gpu_backends(cnf: &PoWorkConf) -> Vec<MinerBackend> {
         {
             let scan = crate::opencl_diag::scan_opencl();
             let amd_icd_count = crate::opencl_diag::count_amd_platforms(&scan.platforms);
-            let opencl_resources = initialize_opencl(
+            let opencl_resources = initialize_opencl_with_report(
                 false,
                 &cnf.opencldir,
                 &cnf.platformid,
@@ -1392,6 +1394,7 @@ fn build_gpu_backends(cnf: &PoWorkConf) -> Vec<MinerBackend> {
                 &cnf.unitsize,
                 Some(&scan),
                 false,
+                _integrity_failed,
             );
             if !opencl_resources.is_empty() {
                 wlogln!(
@@ -1448,7 +1451,16 @@ fn build_miner_backends(
     let attempts = gpu_init_attempts(gpu_requested, compiled_in);
     let mut backends = Vec::new();
     for attempt in 1..=attempts {
-        backends = build_gpu_backends(cnf);
+        let mut integrity_failed = false;
+        backends = build_gpu_backends(cnf, &mut integrity_failed);
+        // Healthy devices in the same scan stay available. Never retry a
+        // failed self-test as though the driver was still starting.
+        if integrity_failed && backends.is_empty() {
+            wlogerr!(
+                "[Fatal] No verified GPU available. Choose No GPU and at least one CPU thread to mine on the CPU."
+            );
+            return backends;
+        }
         if !backends.is_empty() || attempt == attempts {
             break;
         }

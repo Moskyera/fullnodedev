@@ -320,6 +320,7 @@ impl MinerApp {
         cmd.current_dir(&self.work_dir);
         match Self::spawn_worker_with_logs(&mut cmd) {
             Ok((child, rx)) => {
+                crate::dashboard::live().events.begin_worker_session();
                 self.log_rx = Some(rx);
                 clear_worker_stats(&mut self.stats, &self.stats_path);
                 self.last_worker_log.clear();

@@ -163,7 +163,7 @@ impl GpuOomState {
     }
 }
 
-/// Consecutive failed GPU batches before a device may be quarantined.
+/// Consecutive transient GPU failures before a device may enter timed quarantine.
 pub const GPU_QUARANTINE_MIN_FAILURES: u32 = 20;
 
 /// The run of failures must ALSO have lasted this long before the card is parked.
@@ -210,6 +210,8 @@ pub fn format_backoff(d: Duration) -> String {
 pub enum GpuGate {
     /// Normal operation.
     Run,
+    /// CPU verification rejected the device's output. No automatic re-probe.
+    IntegrityFailed,
     /// The quarantine interval just expired: this batch re-probes the card.
     Reprobe { level: u32, total_failures: u64 },
     /// Still quarantined: skip the device and mine the bounded CPU recovery.
@@ -243,6 +245,8 @@ pub struct GpuFailureReport {
 /// Read-only quarantine state for the panel / stats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuQuarantineStatus {
+    /// The retry interval applies only to transient faults.
+    pub integrity_failed: bool,
     pub level: u32,
     pub retry_in: Duration,
     pub total_failures: u64,
@@ -250,6 +254,7 @@ pub struct GpuQuarantineStatus {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct QuarantineInner {
+    integrity_failed: bool,
     consecutive_failures: u32,
     level: u32,
     first_failure_at: Option<Instant>,
@@ -258,15 +263,10 @@ struct QuarantineInner {
     last_notice_at: Option<Instant>,
 }
 
-/// Time-based GPU quarantine shared by the OpenCL and CUDA backends.
+/// Per-device quarantine shared by the OpenCL and CUDA backends.
 ///
-/// This replaces the write-once "disable the GPU for the session" latch, which had
-/// no clearing path: a card that failed 20 batches during a driver reset stayed
-/// off until a human restarted the process, which on an unattended miner is a
-/// total GPU-income outage for hours. Here the card is parked for a growing
-/// interval and then re-probed, forever. A genuinely dead card ends up quarantined
-/// almost all of the time and costs nothing; a card recovering from a 30-second
-/// TDR comes back on its own while the operator sleeps.
+/// Transient driver failures back off and recover automatically. A device that
+/// returns incorrect results stays out of service for the rest of the session.
 pub struct GpuQuarantine {
     inner: Mutex<QuarantineInner>,
     total_failures: AtomicU64,
@@ -299,6 +299,9 @@ impl GpuQuarantine {
     /// a single-probe token that a crashing worker could leak.
     pub fn gate(&self, now: Instant) -> GpuGate {
         let mut st = self.lock();
+        if st.integrity_failed {
+            return GpuGate::IntegrityFailed;
+        }
         let total_failures = self.total_failures.load(Relaxed);
         match st.quarantine_until {
             None => GpuGate::Run,
@@ -331,7 +334,26 @@ impl GpuQuarantine {
         }
     }
 
-    /// Report one failed batch at `now`.
+    /// Report a CPU verification failure. Only the first caller needs to alert
+    /// the operator. A concurrent success or an expired timer cannot clear it.
+    pub fn record_integrity_failure(&self) -> bool {
+        let mut st = self.lock();
+        if st.integrity_failed {
+            return false;
+        }
+        self.total_failures.fetch_add(1, Relaxed);
+        st.integrity_failed = true;
+        st.consecutive_failures = st.consecutive_failures.saturating_add(1);
+        st.reprobing = false;
+        st.quarantine_until = None;
+        true
+    }
+
+    pub fn integrity_failed(&self) -> bool {
+        self.lock().integrity_failed
+    }
+
+    /// Report one transient failure at `now`.
     pub fn record_failure(&self, now: Instant) -> GpuFailureReport {
         let total_failures = self.total_failures.fetch_add(1, Relaxed).saturating_add(1);
         let mut st = self.lock();
@@ -344,7 +366,7 @@ impl GpuQuarantine {
         let trip = st.reprobing
             || (consecutive_failures >= GPU_QUARANTINE_MIN_FAILURES
                 && persisted >= GPU_QUARANTINE_MIN_ELAPSED);
-        if !trip {
+        if !trip || st.integrity_failed {
             return GpuFailureReport {
                 consecutive_failures,
                 total_failures,
@@ -370,6 +392,9 @@ impl GpuQuarantine {
     /// or an open re-probe window, i.e. the card just came back.
     pub fn record_success(&self) -> bool {
         let mut st = self.lock();
+        if st.integrity_failed {
+            return false;
+        }
         let recovered = st.reprobing || st.level > 0 || st.quarantine_until.is_some();
         *st = QuarantineInner::default();
         recovered
@@ -378,10 +403,15 @@ impl GpuQuarantine {
     /// Current quarantine state for the panel / stats (None while mining).
     pub fn status(&self, now: Instant) -> Option<GpuQuarantineStatus> {
         let st = self.lock();
-        let until = st.quarantine_until?;
+        let retry_in = if st.integrity_failed {
+            Duration::ZERO
+        } else {
+            st.quarantine_until?.saturating_duration_since(now)
+        };
         Some(GpuQuarantineStatus {
+            integrity_failed: st.integrity_failed,
             level: st.level,
-            retry_in: until.saturating_duration_since(now),
+            retry_in,
             total_failures: self.total_failures.load(Relaxed),
         })
     }
@@ -390,6 +420,9 @@ impl GpuQuarantine {
     pub fn describe(&self, now: Instant) -> String {
         match self.status(now) {
             None => "ok".to_string(),
+            Some(status) if status.integrity_failed => {
+                "GPU integrity error. Device disabled for this session.".to_string()
+            }
             Some(status) => format!(
                 "quarantined (level {}), retry in {}, {} failed batches",
                 status.level,
@@ -581,6 +614,39 @@ mod tests {
         assert_eq!(st.effective_workgroups.load(Relaxed), 48);
         st.record_error(64, true);
         assert_eq!(st.effective_workgroups.load(Relaxed), 32);
+    }
+
+    #[test]
+    fn integrity_failure_disables_only_one_device_for_the_session() {
+        let failed = GpuQuarantine::new();
+        let healthy = GpuQuarantine::new();
+        let now = Instant::now();
+        assert!(failed.record_integrity_failure());
+        assert_eq!(failed.gate(now), GpuGate::IntegrityFailed);
+        assert_eq!(healthy.gate(now), GpuGate::Run);
+        assert!(!failed.record_integrity_failure());
+        assert_eq!(failed.total_failures(), 1);
+        assert!(!failed.record_success());
+        let later = now + Duration::from_secs(86_400);
+        assert_eq!(failed.gate(later), GpuGate::IntegrityFailed);
+        assert!(failed.status(later).unwrap().integrity_failed);
+        assert!(failed.describe(later).contains("disabled for this session"));
+        assert!(!failed.describe(later).contains("retry"));
+        assert_eq!(GpuQuarantine::new().gate(later), GpuGate::Run);
+    }
+
+    #[test]
+    fn a_bad_reprobe_can_never_reenable_the_device() {
+        let q = GpuQuarantine::new();
+        let (armed, delay) = quarantine_after_a_long_failing_run(&q, Instant::now());
+        assert!(matches!(q.gate(armed + delay), GpuGate::Reprobe { .. }));
+        assert!(q.record_integrity_failure());
+        assert!(q.record_failure(armed + delay).quarantined.is_none());
+        assert!(!q.record_success());
+        assert_eq!(
+            q.gate(armed + delay + GPU_QUARANTINE_MAX_BACKOFF),
+            GpuGate::IntegrityFailed
+        );
     }
 
     /// Fail one batch every 10s until the device is parked; returns when that

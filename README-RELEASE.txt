@@ -12,6 +12,16 @@ node API on 127.0.0.1:8080. Never copy a DB8 directory or its legacy INI.
 Wait for the tip to synchronize and check your public reward address.
 The full node is built from hacash/fullnode a22f762 (Hacash 1.4.1).
 
+VERIFY THE WORKER
+-----------------
+If the log reports a GPU integrity error, stop the worker. In Settings
+select No GPU and at least one CPU thread, then restart. Both packages
+include poworker-cpu. Check the log for CPU work and confirm that the
+reward address belongs to you.
+
+On the Radeon RX 9070 XT with AMD OpenCL 3686.0 we observed inconsistent
+GPU results during local tests. Use CPU mode on this configuration.
+
 CHECK THE DOWNLOAD BEFORE YOU RUN IT
 ------------------------------------
 These binaries can hold mining rewards and wallet keys. Every release is signed

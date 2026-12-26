@@ -2622,6 +2622,7 @@ pub struct DashLabels {
     pub stat_average: &'static str,
     pub stat_peak: &'static str,
     pub stat_gpu_errors: &'static str,
+    pub gpu_integrity_warning: &'static str,
     pub stat_uptime: &'static str,
     pub hw_title: &'static str,
     pub hw_sub: &'static str,
@@ -2709,6 +2710,7 @@ pub fn dash_labels(lang: Lang) -> DashLabels {
             stat_average: "Average",
             stat_peak: "Peak",
             stat_gpu_errors: "GPU errors",
+            gpu_integrity_warning: "GPU verification failed. To use the CPU only, stop mining, choose No GPU and at least one CPU thread, then press Start.",
             stat_uptime: "Uptime",
             hw_title: "Hardware & Safety",
             hw_sub: "Device limits are enforced by the worker",
@@ -2762,6 +2764,7 @@ pub fn dash_labels(lang: Lang) -> DashLabels {
             stat_average: "Μέσος όρος",
             stat_peak: "Μέγιστο",
             stat_gpu_errors: "Σφάλματα GPU",
+            gpu_integrity_warning: "Ο έλεγχος της GPU απέτυχε. Για εξόρυξη μόνο με CPU, σταμάτησε την εξόρυξη, επίλεξε «Χωρίς GPU» και τουλάχιστον ένα νήμα CPU και πάτησε «Έναρξη».",
             stat_uptime: "Χρόνος λειτουργίας",
             hw_title: "Υλικό & ασφάλεια",
             hw_sub: "Τα όρια της συσκευής τα επιβάλλει ο worker",
@@ -2815,6 +2818,7 @@ pub fn dash_labels(lang: Lang) -> DashLabels {
             stat_average: "Ortalama",
             stat_peak: "Zirve",
             stat_gpu_errors: "GPU hataları",
+            gpu_integrity_warning: "GPU doğrulaması başarısız oldu. Yalnızca CPU kullanmak için madenciliği durdurun, GPU yok ve en az bir CPU iş parçacığı seçin ve Başlat'a basın.",
             stat_uptime: "Çalışma süresi",
             hw_title: "Donanım ve Güvenlik",
             hw_sub: "Cihaz sınırlarını worker uygular",
@@ -2868,6 +2872,7 @@ pub fn dash_labels(lang: Lang) -> DashLabels {
             stat_average: "平均",
             stat_peak: "峰值",
             stat_gpu_errors: "GPU 错误",
+            gpu_integrity_warning: "GPU 验证失败。要仅使用 CPU，请停止挖矿，选择“无 GPU”和至少一个 CPU 线程，然后点击“开始”。",
             stat_uptime: "运行时长",
             hw_title: "硬件与安全",
             hw_sub: "设备限制由矿工执行",
@@ -2921,6 +2926,7 @@ pub fn dash_labels(lang: Lang) -> DashLabels {
             stat_average: "平均",
             stat_peak: "ピーク",
             stat_gpu_errors: "GPU エラー",
+            gpu_integrity_warning: "GPU の検証に失敗しました。CPU のみを使うには、マイニングを停止し、「GPU なし」と 1 つ以上の CPU スレッドを選んでから「開始」を押してください。",
             stat_uptime: "稼働時間",
             hw_title: "ハードウェアと安全",
             hw_sub: "デバイスの上限はワーカーが適用します",
@@ -2974,6 +2980,7 @@ pub fn dash_labels(lang: Lang) -> DashLabels {
             stat_average: "Media",
             stat_peak: "Pico",
             stat_gpu_errors: "Errores de GPU",
+            gpu_integrity_warning: "Falló la verificación de la GPU. Para usar solo la CPU, detén la minería, selecciona Sin GPU y al menos un hilo de CPU y pulsa Iniciar.",
             stat_uptime: "Tiempo activo",
             hw_title: "Hardware y seguridad",
             hw_sub: "Los límites del dispositivo los aplica el worker",
@@ -3027,6 +3034,7 @@ pub fn dash_labels(lang: Lang) -> DashLabels {
             stat_average: "Moyenne",
             stat_peak: "Pic",
             stat_gpu_errors: "Erreurs GPU",
+            gpu_integrity_warning: "Échec de la vérification du GPU. Pour utiliser uniquement le CPU, arrêtez le minage, choisissez Sans GPU et au moins un fil CPU, puis appuyez sur Démarrer.",
             stat_uptime: "Durée de fonctionnement",
             hw_title: "Matériel et sécurité",
             hw_sub: "Les limites de l'appareil sont appliquées par le worker",
@@ -3080,6 +3088,7 @@ pub fn dash_labels(lang: Lang) -> DashLabels {
             stat_average: "เฉลี่ย",
             stat_peak: "สูงสุด",
             stat_gpu_errors: "ข้อผิดพลาด GPU",
+            gpu_integrity_warning: "การตรวจสอบ GPU ล้มเหลว หากต้องการใช้ CPU เท่านั้น ให้หยุดขุด เลือก ไม่มี GPU และเลือก CPU อย่างน้อย 1 เธรด จากนั้นกด เริ่ม",
             stat_uptime: "เวลาทำงาน",
             hw_title: "ฮาร์ดแวร์และความปลอดภัย",
             hw_sub: "ขีดจำกัดอุปกรณ์บังคับใช้โดยตัวขุด",
@@ -3133,6 +3142,7 @@ pub fn dash_labels(lang: Lang) -> DashLabels {
             stat_average: "Среднее",
             stat_peak: "Пик",
             stat_gpu_errors: "Ошибки GPU",
+            gpu_integrity_warning: "Проверка GPU не пройдена. Для работы только на CPU остановите майнинг, выберите «Без GPU» и хотя бы один поток CPU, затем нажмите «Старт».",
             stat_uptime: "Время работы",
             hw_title: "Оборудование и защита",
             hw_sub: "Лимиты устройства применяет воркер",
@@ -3186,7 +3196,7 @@ mod dash_label_tests {
 
     /// Every label the Dashboard draws, in one list, so a language that ships a
     /// blank cannot ship a blank card.
-    fn all(d: &DashLabels) -> [&'static str; 51] {
+    fn all(d: &DashLabels) -> [&'static str; 52] {
         [
             d.overview_title,
             d.live_telemetry,
@@ -3196,6 +3206,7 @@ mod dash_label_tests {
             d.stat_average,
             d.stat_peak,
             d.stat_gpu_errors,
+            d.gpu_integrity_warning,
             d.stat_uptime,
             d.hw_title,
             d.hw_sub,
@@ -3251,6 +3262,15 @@ mod dash_label_tests {
         for lang in Lang::ALL {
             // Panics if a language has no arm; the match is exhaustive today.
             let _ = dash_labels(lang);
+        }
+    }
+
+    #[test]
+    fn every_gpu_warning_names_the_available_cpu_only_choice() {
+        for lang in Lang::ALL {
+            let warning = dash_labels(lang).gpu_integrity_warning;
+            assert!(warning.contains(strings(lang).no_gpu), "{}", lang.code());
+            assert!(warning.contains("CPU"), "{}", lang.code());
         }
     }
 

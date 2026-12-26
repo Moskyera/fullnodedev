@@ -12,6 +12,27 @@ HACD mining is CPU/fullnode-only and never uses OpenCL.
 | **HAC** (blocks) | `poworker-cpu` | CPU only, no OpenCL loader needed |
 | **HACD** (diamonds) | `diaworker` | CPU/fullnode only |
 
+## If GPU verification fails
+
+The worker checks the best result and every reported GPU share on the CPU. If any check fails, it discards the entire GPU batch and disables that device for the session. Other working GPUs and configured CPU threads can continue. The affected worker waits half a second between small CPU batches of up to 64 nonces. This limited recovery can still produce a valid result, so a successful submission alone cannot confirm that a GPU is working.
+
+On a Radeon RX 9070 XT with AMD OpenCL 3686.0, local tests found inconsistent results even after the startup test passed. Use CPU mode on this configuration.
+
+1. Stop the worker and open **Settings**.
+2. Choose **No GPU** and start with **one CPU thread**.
+3. Check your reward address and connection settings, then press **Start**. Look for CPU activity in the dashboard.
+
+The dashboard keeps the warning visible until the next worker session. A failed startup self-test also excludes that device. If no GPU passes the startup checks, the worker stops. The panel waits for a manual start after an integrity failure.
+
+### Offline verification for maintainers
+
+These focused tests use simulated failures and fixed inputs. They require no pool connection, wallet, or active mining. The OpenCL build needs the OpenCL development library.
+
+```sh
+cargo test --locked --offline -p app --lib --features ocl -- gpu_oom::tests mining_batch::tests opencl_gpu::init::tests
+cargo test --locked --offline -p miner-panel -- dashboard::tests i18n::dash_label_tests
+```
+
 ## Quick start (Linux)
 
 See **[MINING-LINUX.md](MINING-LINUX.md)** for full Debian/Ubuntu/ROCm setup.

@@ -178,7 +178,7 @@ impl MinerApp {
         // Fold this frame's snapshot into the history before anything reads it.
         // The guard is dropped immediately: the worker log is appended from the
         // poller through the same lock.
-        let (spark, chart_window, summary, gpu_errors, show_log, events) = {
+        let (spark, chart_window, summary, gpu_errors, integrity_failed, show_log, events) = {
             let mut live = dashboard::live();
             live.observe(&self.stats);
             let window = live.window;
@@ -200,6 +200,7 @@ impl MinerApp {
                 window,
                 summary,
                 live.events.gpu_errors(),
+                live.events.gpu_integrity_failed(),
                 live.show_log,
                 events,
             )
@@ -217,6 +218,17 @@ impl MinerApp {
 
         self.dash_page_header(ui, &t, &d);
         ui.add_space(11.0);
+        if integrity_failed {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(d.gpu_integrity_warning)
+                        .strong()
+                        .color(colors::RED),
+                )
+                .wrap(),
+            );
+            ui.add_space(11.0);
+        }
 
         let total = ui.available_width();
         let narrow = ((total - GAP * 3.0) * KPI_NARROW_FRAC).floor();

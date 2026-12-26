@@ -477,6 +477,13 @@ jobs:
             and compare with `<file>.zip.sha256`.
             Corruption check, Linux: `sha256sum -c <file>.tar.gz.sha256`.
 
+            ### Checking GPU results
+
+            The worker checks GPU candidates on the CPU. An integrity failure
+            disables that device for the session. On a Radeon RX 9070 XT with AMD
+            OpenCL 3686.0 we observed intermittent mismatches in offline tests.
+            For this configuration select **No GPU** and at least one CPU thread.
+
             HAC supports OpenCL GPUs and a standalone CPU worker without OpenCL.
             Both packages include poworker-cpu. Use at least one CPU thread,
             turn off OpenCL and CUDA and check your reward address before starting.

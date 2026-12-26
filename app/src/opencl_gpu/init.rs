@@ -81,6 +81,45 @@ pub fn initialize_opencl(
     cached_scan: Option<&OpenClScan>,
     quiet: bool,
 ) -> Vec<OpenCLResources> {
+    initialize_opencl_with_report(
+        diamond_mining,
+        opencldir,
+        platformid,
+        deviceids,
+        workgroups,
+        localsize,
+        unitsize,
+        cached_scan,
+        quiet,
+        &mut false,
+    )
+}
+
+/// A failed self-test must stop retries for that device, including attempts
+/// to rebuild its context after a transient fault.
+fn report_integrity_failure(device_id: u32, error: &str, failed: &mut bool) -> bool {
+    if !error.contains("integrity self-test failed") {
+        return false;
+    }
+    *failed = true;
+    wlogerr!(
+        "[OpenCL] device {device_id} GPU hash integrity self-test failed. Device disabled for this session. Stop and choose No GPU with at least one CPU thread for CPU-only mining. {error}"
+    );
+    true
+}
+
+pub(crate) fn initialize_opencl_with_report(
+    diamond_mining: bool,
+    opencldir: &String,
+    platformid: &u32,
+    deviceids: &String,
+    workgroups: &u32,
+    localsize: &u32,
+    unitsize: &u32,
+    cached_scan: Option<&OpenClScan>,
+    quiet: bool,
+    integrity_failed: &mut bool,
+) -> Vec<OpenCLResources> {
     if *localsize != 256 {
         wlogerr!(
             "[Warn] OpenCL local_size={} is incompatible with kernel fixed local arrays(256), fallback to CPU miner.",
@@ -100,7 +139,7 @@ pub fn initialize_opencl(
         Some(s) => s,
         None => {
             let fresh = crate::opencl_diag::scan_opencl();
-            return initialize_opencl(
+            return initialize_opencl_with_report(
                 diamond_mining,
                 opencldir,
                 platformid,
@@ -110,6 +149,7 @@ pub fn initialize_opencl(
                 unitsize,
                 Some(&fresh),
                 quiet,
+                integrity_failed,
             );
         }
     };
@@ -208,7 +248,7 @@ pub fn initialize_opencl(
         .collect();
 
     let mut opencl_resource_devices = Vec::with_capacity(devices.len());
-    for (device_id, device) in devices {
+    'devices: for (device_id, device) in devices {
         let device_name = device
             .name()
             .unwrap_or_else(|_| format!("device-{device_id}"));
@@ -398,12 +438,7 @@ pub fn initialize_opencl(
                 // a VRAM shortage, so shrinking work_groups just re-runs the same
                 // failing test and prints a misleading "insufficient VRAM". Report it
                 // as the integrity failure it is and skip the recovery loop.
-                if e.contains("integrity self-test") {
-                    wlogerr!(
-                        "[efficiency] Skipping device {}: GPU hash integrity self-test failed (not a VRAM issue): {}",
-                        device_id,
-                        e
-                    );
+                if report_integrity_failure(device_id, &e, integrity_failed) {
                     continue;
                 }
                 wlogerr!(
@@ -416,7 +451,7 @@ pub fn initialize_opencl(
                 let mut reduced = next_recovery_workgroups(wg, wg_floor);
                 while let Some(candidate) = reduced {
                     let gws = candidate * localsize;
-                    if let Ok(mut res) = build_opencl_resources(
+                    match build_opencl_resources(
                         &program,
                         &queue,
                         candidate,
@@ -429,14 +464,20 @@ pub fn initialize_opencl(
                         needs_queue_finish,
                         &slug,
                     ) {
-                        if !quiet {
-                            wlogln!("[efficiency] Recovered with work_groups={candidate}");
+                        Ok(mut res) => {
+                            if !quiet {
+                                wlogln!("[efficiency] Recovered with work_groups={candidate}");
+                            }
+                            res.platform_index = resolved_platform;
+                            res.device_index = device_id;
+                            opencl_resource_devices.push(res);
+                            built = true;
+                            break;
                         }
-                        res.platform_index = resolved_platform;
-                        res.device_index = device_id;
-                        opencl_resource_devices.push(res);
-                        built = true;
-                        break;
+                        Err(e) if report_integrity_failure(device_id, &e, integrity_failed) => {
+                            continue 'devices;
+                        }
+                        Err(_) => {}
                     }
                     reduced = next_recovery_workgroups(candidate, wg_floor);
                 }
@@ -456,6 +497,29 @@ pub fn initialize_opencl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_startup_or_rebuild_check_is_distinct_from_a_resource_error() {
+        let mut failed = false;
+        assert!(!report_integrity_failure(
+            0,
+            "CL_OUT_OF_RESOURCES",
+            &mut failed
+        ));
+        assert!(!failed);
+        assert!(report_integrity_failure(
+            0,
+            "gfx1201 Groestl integrity self-test failed: test data",
+            &mut failed
+        ));
+        assert!(failed);
+        assert!(!report_integrity_failure(
+            1,
+            "self-test input buffer: out of resources",
+            &mut failed
+        ));
+        assert!(failed);
+    }
 
     #[test]
     fn device_id_parser_distinguishes_blank_from_invalid() {

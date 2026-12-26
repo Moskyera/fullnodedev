@@ -259,6 +259,12 @@ pub struct WorkerEvent {
     pub detail: String,
 }
 
+/// Both startup self-tests and runtime CPU verification can reject a device.
+/// Worker log files may prefix the text with a timestamp.
+pub fn is_gpu_integrity_error(line: &str) -> bool {
+    line.contains("GPU integrity error") || line.contains("integrity self-test failed")
+}
+
 /// Decide what a worker line is, or that it is not an event at all.
 ///
 /// Every pattern here is a string the workers in this repository really print.
@@ -277,8 +283,11 @@ pub fn classify(line: &str) -> Option<EventKind> {
     if trimmed.contains("[MINING SUCCESS]") {
         return Some(EventKind::Success);
     }
-    if trimmed.contains("OpenCL error")
+    if is_gpu_integrity_error(trimmed)
+        || trimmed.contains("OpenCL error")
         || trimmed.contains("GPU batch failed")
+        || trimmed.contains("[CUDA] batch failed")
+        || trimmed.contains("ALERT GPU quarantined")
         || trimmed.contains("CL_OUT_OF")
     {
         return Some(EventKind::GpuFailure);
@@ -320,9 +329,20 @@ fn one_line(text: &str, max: usize) -> String {
 pub struct EventLog {
     events: VecDeque<WorkerEvent>,
     gpu_errors: u32,
+    gpu_integrity_failed: bool,
 }
 
 impl EventLog {
+    /// Keep the panel's event history and totals across worker sessions. The
+    /// warning belongs to the worker that rejected a device.
+    pub fn begin_worker_session(&mut self) {
+        self.gpu_integrity_failed = false;
+    }
+
+    pub fn gpu_integrity_failed(&self) -> bool {
+        self.gpu_integrity_failed
+    }
+
     /// Record one worker line. Returns whether it became an event.
     pub fn push(&mut self, unix_ms: u64, line: &str) -> bool {
         let Some(kind) = classify(line) else {
@@ -330,9 +350,12 @@ impl EventLog {
         };
         let detail = one_line(line, 120);
         // A worker that repeats itself gets one row, not forty.
-        if self.events.back().is_some_and(|e| e.detail == detail) {
+        let integrity = is_gpu_integrity_error(line);
+        let new_warning = integrity && !self.gpu_integrity_failed;
+        if !new_warning && self.events.back().is_some_and(|e| e.detail == detail) {
             return false;
         }
+        self.gpu_integrity_failed |= integrity;
         if kind.is_gpu_failure() {
             self.gpu_errors = self.gpu_errors.saturating_add(1);
         }
@@ -1800,6 +1823,52 @@ mod tests {
         assert_eq!(classify("hashing along nicely"), None);
         assert_eq!(classify("   "), None);
         assert_eq!(classify("▔▔▔▔▔▔▔▔▔▔▔▔▔▔"), None);
+    }
+
+    #[test]
+    fn integrity_warning_survives_log_rotation_until_a_new_worker_starts() {
+        let mut log = EventLog::default();
+        let failure =
+            "17:33:21 [OpenCL] device 0:1 GPU integrity error. Device disabled for this session.";
+        assert!(log.push(1, failure));
+        assert!(!log.push(2, failure));
+        assert_eq!(log.gpu_errors(), 1);
+        assert!(log.gpu_integrity_failed());
+        log.begin_worker_session();
+        assert!(!log.gpu_integrity_failed());
+        assert!(log.push(3, failure));
+        assert_eq!(log.gpu_errors(), 2);
+        for i in 0..=MAX_EVENTS {
+            log.push(4 + i as u64, &format!("[worker] ready {i}"));
+        }
+        assert!(log.gpu_integrity_failed());
+        log.begin_worker_session();
+        assert!(!log.gpu_integrity_failed());
+        assert_eq!(log.gpu_errors(), 2);
+    }
+
+    #[test]
+    fn transient_errors_and_integrity_errors_have_distinct_recovery() {
+        let mut log = EventLog::default();
+        for line in [
+            "[CUDA] batch failed: allocation error",
+            "[OpenCL] ALERT GPU quarantined after 20 consecutive failed batches",
+            "[OpenCL] GPU hash integrity self-test passed",
+        ] {
+            log.push(1, line);
+            assert!(!log.gpu_integrity_failed());
+        }
+        for line in [
+            "[CUDA] device 1 GPU integrity error. Device disabled for this session.",
+            "[OpenCL] GPU integrity error: GPU nonce/hash mismatch",
+            "[efficiency] Skipping device 0: GPU hash integrity self-test failed",
+        ] {
+            log.begin_worker_session();
+            assert!(log.push(2, line));
+            assert_eq!(log.recent(1)[0].kind, EventKind::GpuFailure);
+            assert!(log.gpu_integrity_failed());
+        }
+        assert_eq!(log.gpu_errors(), 5);
     }
 
     #[test]
