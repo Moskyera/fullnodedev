@@ -115,7 +115,7 @@ settlement from distributing a whole subsidy at zero confirmations.
 Now a failed write on the block path sets `accounting_halt`, which no template
 change can clear.
 
-Starting with 0.2.3 the server reserves a 96-byte record in the existing
+Starting with 0.2.4 the server reserves a 96-byte record in the existing
 exclusive settlement lock before accepting work. If the block checkpoint
 fails, the server writes the first affected height and hash in place and
 syncs that record before submitting. If both writes fail the block is withheld

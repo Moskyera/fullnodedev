@@ -4,3 +4,6 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+# Contract source bytes are verified against the deployment manifests.
+vm/contracts/*.fitsh text eol=lf
+vm/contracts/*.manifest.json text eol=lf

@@ -51,8 +51,8 @@ bid_max = 31
 bid_step = 0.5
 ```
 
-- `reward` must be a **PRIVAKEY** address. That is the ordinary kind and it
-  starts with `1...`. A non-PRIVAKEY address is rejected at startup.
+- Set `reward` to your own **public receiving address** starting with `1`.
+  Never enter a private key in this field.
 - `bid_password` is the password of the account that **pays the HAC bids**, so
   that account must hold HAC. It must not be the well known `123456`: that
   private key is public, and the node refuses to start with it.

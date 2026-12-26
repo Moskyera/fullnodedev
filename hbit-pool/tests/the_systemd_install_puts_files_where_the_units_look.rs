@@ -210,9 +210,7 @@ fn every_shipped_command_line_uses_the_same_share_size() {
     // The authority is the pool's own help text, asked of the real binary, so
     // the constant and the shipped files are compared through the program rather
     // than through a number repeated in this test.
-    let bin = repo_root()
-        .join("target/debug")
-        .join(format!("hbit-pool-server{}", std::env::consts::EXE_SUFFIX));
+    let bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_hbit-pool-server"));
     let out = std::process::Command::new(&bin)
         .arg("--help")
         .output()

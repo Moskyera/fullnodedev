@@ -215,7 +215,7 @@ jobs:
             instead.
 
             Upgrade both programs together and preserve the wallet, ledger and
-            settlement lock. Version 0.2.3 records an emergency accounting halt
+            settlement lock. Version 0.2.4 records an emergency accounting halt
             in the lock before submitting a block whose checkpoint failed. If
             neither record can be saved, the block is withheld. Review the
             recovery procedure in `POOL-OPERATOR.md` before restarting.

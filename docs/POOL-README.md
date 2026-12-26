@@ -1,4 +1,4 @@
-HBIT Pool 0.2.3 - Linux x86_64
+HBIT Pool 0.2.4 - Linux x86_64
 By Mosky
 =====================================
 
@@ -10,7 +10,7 @@ and check the versioned archive, checksum and provenance as explained in
 POOL-OPERATOR.md. The desktop miner has a separate download.
 
 Upgrade the server and payout tool together. Keep the .settle.lock file
-beside the wallet and .state.json. Version 0.2.3 stores a persistent halt
+beside the wallet and .state.json. Version 0.2.4 stores a persistent halt
 there after a block accounting failure. Stop and follow the recovery
 procedure in POOL-OPERATOR.md if either program reports ACCOUNTING HALTED.
 

@@ -81,12 +81,7 @@ fn request_target(s: &mut TcpStream) -> Option<String> {
 }
 
 fn server_binary() -> std::path::PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(format!("hbit-pool-server{}", std::env::consts::EXE_SUFFIX))
+    env!("CARGO_BIN_EXE_hbit-pool-server").into()
 }
 
 #[test]

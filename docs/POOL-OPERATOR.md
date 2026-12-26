@@ -7,7 +7,7 @@ that is not yours**, so read the warnings below before you start it. Each one
 changes something an operator can see, and not knowing about it is how people
 lose coins or think the pool is broken.
 
-## Download HBIT 0.2.3 for Linux x86_64
+## Download HBIT 0.2.4 for Linux x86_64
 
 Open the [HBIT pool releases](https://github.com/Moskyera/fullnodedev/releases?q=pool-v)
 and confirm the exact tag is published before downloading. HBIT ships separately
@@ -15,7 +15,7 @@ from the desktop miner. Verify the archive before extracting it in a fresh direc
 
 ```sh
 set -eu
-tag=pool-v0.2.3
+tag=pool-v0.2.4
 archive="hbit-pool-linux-x86_64-$tag.tar.gz"
 base="https://github.com/Moskyera/fullnodedev/releases/download/$tag"
 curl --fail --location --remote-name "$base/$archive"
@@ -239,7 +239,7 @@ The lock is held by the operating system, so a crash or a kill releases it
 immediately. There is nothing to clean up by hand, and **deleting the
 `<wallet_file>.settle.lock` file does not release anything**: the lock belongs to
 the running process, not to the file, so removing it would only let two payers
-run at once. Starting with 0.2.3, the file also preserves an emergency halt
+run at once. Starting with 0.2.4, the file also preserves an emergency halt
 across restarts. Keep it with the accounting file, including in backups.
 
 ### Recover from an accounting halt
@@ -247,7 +247,7 @@ across restarts. Keep it with the accounting file, including in backups.
 1. Stop the service and disable scheduled payouts. Save the logs and a private
    backup of the wallet, `.state.json` and `.settle.lock` together. Keep the
    original lock file. Earlier binaries ignore the halt, so keep both programs
-   on 0.2.3 or later.
+   on 0.2.4 or later.
 2. Repair storage and restore write access. Identify the first affected height
    and hash in the refusal. Review every block submitted from that point onward,
    including unresolved submissions, against a synced and independently checked

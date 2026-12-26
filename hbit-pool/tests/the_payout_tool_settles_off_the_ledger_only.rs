@@ -103,13 +103,7 @@ fn write_ledger(state_file: &std::path::Path, honest: &str) {
 }
 
 fn payout_binary() -> std::path::PathBuf {
-    // target/debug/deps/<this test>, so the binary is two levels up.
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(format!("hbit-pool-payout{}", std::env::consts::EXE_SUFFIX))
+    env!("CARGO_BIN_EXE_hbit-pool-payout").into()
 }
 
 #[test]
