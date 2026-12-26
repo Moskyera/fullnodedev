@@ -12,7 +12,7 @@ listed in SOURCE-COMMIT.txt. GitHub build provenance is issued by Moskyera/fulln
 3. Windows: double-click START-NODE.bat.
    Linux: bash START-NODE.sh
    Always use the launcher. It sets HACASH_DB_SYNC=1 to keep synchronous writes enabled.
-   The default data folder is bin/hacash_mainnet_db1. Do not run two copies.
+   The data folder is hacash_mainnet_db1 next to the launcher. Do not run two copies.
    If initial sync is busy, Ctrl+C can take a minute to complete.
    If the node reports a storage mismatch, stop and preserve the original
    database. Re-extract into a new folder for a fresh sync. Never remove
