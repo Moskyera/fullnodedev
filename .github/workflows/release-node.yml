@@ -35,6 +35,9 @@ jobs:
       - name: Build CPU-only fullnode
         run: cargo build --locked --release --bin hacash
 
+      - name: Verify outbound-only mode
+        run: cargo test --locked -p node outbound_only_tests
+
       - name: Verify fullnode capabilities
         run: cargo test --locked -p app node_capabilities_tests
 
@@ -102,6 +105,9 @@ jobs:
 
       - name: Build CPU-only fullnode
         run: cargo build --locked --release --bin hacash
+
+      - name: Verify outbound-only mode
+        run: cargo test --locked -p node outbound_only_tests
 
       - name: Verify fullnode capabilities
         run: cargo test --locked -p app node_capabilities_tests
@@ -195,7 +201,9 @@ jobs:
             miner package. It does not change Hacash consensus and it does not
             include mining workers, a pool, a wallet or private keys.
 
-            HPAY.3 reports database version, tip freshness and established
+            HPAY.4 supports outbound-only sync without opening a P2P listener.
+            To opt in, set `not_accept_nodes = true` under `[node]`.
+            The node reports database version, tip freshness and established
             peer counts at `/query/capabilities` and improves transaction relay.
             Keep the operator's DB8 data directory separate from the DB1 node
             included with HPAY Wallet 1.1. Back up data before upgrading.

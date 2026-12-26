@@ -20,7 +20,11 @@ impl TransportAdapter {
         if is_multi_thread {
             imtip = " with multi thread."
         }
-        println!("[P2P] Start and listening on {}{}", self.cnf.listen, imtip);
+        if self.cnf.accept_nodes {
+            println!("[P2P] Starting listener on {}{}", self.cnf.listen, imtip);
+        } else {
+            println!("[P2P] Outbound only. Inbound listener disabled.");
+        }
         let _ = new_tokio_rt(is_multi_thread)
             .block_on(async move { P2PManage::start(p2p, worker).await });
     }
@@ -320,13 +324,17 @@ pub(crate) async fn event_loop(p2p: Arc<P2PManage>, mut worker: Worker) -> Rerr 
                     let _ = connect_stable_then_boot(&p2p).await;
                 }
             },
-            client = server_listener.accept() => {
+            // Do not bind a public port in outbound-only mode. Keep processing
+            // shutdown, peer maintenance and outbound synchronization.
+            client = async {
+                match &server_listener {
+                    Some(listener) => listener.accept().await,
+                    None => std::future::pending().await,
+                }
+            } => {
                 let Ok((client, _)) = terrunbox!( client ) else {
                     continue
                 };
-                if !p2p.cnf.accept_nodes {
-                    continue
-                }
                 let tobj = p2p.clone();
                 tokio::spawn(async move {
                     let _ = handle_conn(&tobj, client, false).await;

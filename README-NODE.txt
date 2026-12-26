@@ -38,6 +38,12 @@ peers.inbound_established counts completed inbound handshakes. Zero inbound
 connections can be normal behind NAT while outbound sync works. Do not expose
 the HTTP API to improve peer connectivity. The P2P listener uses port 3337.
 
+On HPAY.4 or newer, add not_accept_nodes = true under [node] before startup
+to sync over outbound connections only. This leaves the P2P port unbound
+and lets sync proceed even if that port is in use. Keep the mainnet boots
+and not_find_nodes = false. Use a separate data directory and HTTP port for
+each node. By default a full node accepts inbound P2P connections.
+
 WINDOWS
 -------
 1. Extract the ZIP into a new folder.
