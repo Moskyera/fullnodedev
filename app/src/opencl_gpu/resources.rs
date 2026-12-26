@@ -530,6 +530,16 @@ fn run_gfx1201_groestl_self_test(res: &OpenCLResources) -> std::result::Result<(
     Ok(())
 }
 
+// Only a comparison that actually ran can establish a wrong result.
+// Driver errors must go through the bounded allocation recovery path.
+fn repeat16_mismatch(reason: &str) -> String {
+    format!("X16RS repeat=16 integrity self-test failed: {reason}")
+}
+
+fn repeat16_dispatch_error(error: GpuBatchError) -> String {
+    format!("X16RS repeat=16 self-test dispatch: {}", error.display())
+}
+
 // Exercise the real block kernel, including its share list and best-nonce
 // reduction. A component-only check can miss a broken branch in the chain.
 fn run_repeat16_self_test(res: &OpenCLResources) -> Result<(), String> {
@@ -557,23 +567,25 @@ fn run_repeat16_self_test(res: &OpenCLResources) -> Result<(), String> {
         unit,
         Some(&[0xff; 32]),
     )
-    .map_err(|e| e.display())?;
+    .map_err(repeat16_dispatch_error)?;
     if out.share_hits != u64::from(count) || out.shares.len() != count as usize {
-        return Err(format!(
+        return Err(repeat16_mismatch(&format!(
             "expected {count} test results, received {} of {}",
             out.shares.len(),
             out.share_hits
-        ));
+        )));
     }
     out.shares.sort_unstable_by_key(|pair| pair.0);
     for (nonce, (returned, hash)) in (START..START + count).zip(&out.shares) {
         intro[79..83].copy_from_slice(&nonce.to_be_bytes());
         if *returned != nonce || *hash != x16rs::block_hash(HEIGHT, &intro) {
-            return Err(format!("CPU/GPU disagreement at test nonce {nonce}"));
+            return Err(repeat16_mismatch(&format!(
+                "CPU/GPU disagreement at test nonce {nonce}"
+            )));
         }
     }
     if out.shares.iter().min_by_key(|pair| pair.1) != Some(&out.best) {
-        return Err("incorrect best nonce or hash".into());
+        return Err(repeat16_mismatch("incorrect best nonce or hash"));
     }
     Ok(())
 }
@@ -689,9 +701,21 @@ pub(crate) fn build_opencl_resources(
         wlogln!("[OpenCL] gfx1201 Groestl integrity self-test passed");
     }
     if !diamond {
-        run_repeat16_self_test(&resources)
-            .map_err(|e| format!("X16RS repeat=16 integrity self-test failed: {e}"))?;
+        run_repeat16_self_test(&resources)?;
         wlogln!("[OpenCL] X16RS repeat=16 CPU/GPU integrity self-test passed");
     }
     Ok(resources)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dispatch_error_is_not_a_bad_hash() {
+        let error = repeat16_dispatch_error(GpuBatchError::OutOfResources);
+        assert!(error.contains("CL_OUT_OF_RESOURCES"));
+        assert!(!error.contains("integrity self-test failed"));
+        assert!(repeat16_mismatch("wrong result").contains("integrity self-test failed"));
+    }
 }

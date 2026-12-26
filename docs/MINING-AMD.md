@@ -16,7 +16,7 @@ HACD mining is CPU/fullnode-only and never uses OpenCL.
 
 The worker checks the best result and every reported GPU share on the CPU. If any check fails, it discards the entire GPU batch and disables that device for the session. Other working GPUs and configured CPU threads can continue. The affected worker waits half a second between small CPU batches of up to 64 nonces. This limited recovery can still produce a valid result, so a successful submission alone cannot confirm that a GPU is working.
 
-Version 0.5.15 corrects a SHA-512 buffer overrun reproduced on a Radeon RX 9070 XT with AMD OpenCL 3686.0. Extract the entire release into a new folder and run Auto Tune again. If a device still fails a check, switch to CPU mode.
+Version 0.5.16 corrects a SHA-512 buffer overrun reproduced on a Radeon RX 9070 XT with AMD OpenCL 3686.0. Extract the entire release into a new folder and run Auto Tune again. If a device still fails a check, switch to CPU mode.
 
 1. Stop the worker and open **Settings**.
 2. Choose **No GPU** and start with **one CPU thread**.
@@ -152,7 +152,9 @@ These are generic starting candidates. Runtime device limits always win, and Aut
 | `amd_performance` | 2048 | 96 | Performance candidate for older RX architectures |
 | `amd_max` | 4096 | 128 | Aggressive generic candidate; use only through Auto Tune |
 
-**RX 9070 XT / gfx1201:** validated hard ranges are `work_groups 32 to 64` and `unit_size 32 to 64`. Do not copy the generic 2048/4096 values into an RDNA4 config. First-run detection maps `gfx1201` to the RX 9070 XT preset before mining starts.
+**RX 9070 XT / gfx1201** uses the RDNA4 preset. Start with `64 × 256 × 64` and run Auto Tune on the selected card. The preset allows 32 to 64 work groups and up to 192 nonces per thread. Keep the OpenCL local size at 256.
+
+The worker checks the maximum buffer size reported by the driver. On allocation or resource errors it retries with fewer work groups down to the device floor. Each attempt must pass CPU verification. A wrong hash disables the card for this session.
 
 Auto Tune is fail-closed for more than one selected GPU because one INI currently stores one shared WG/US pair. Use one `poworker` instance/config per GPU, especially for heterogeneous cards, and aggregate them with Miner Fleet.
 
@@ -176,7 +178,9 @@ idle_start_hour = 255
 benchmark_seconds = 0      ; the panel controls Auto Tune
 ```
 
-When `max_temp_c > 0`, a valid `amd-smi`/`rocm-smi`, `nvidia-smi` or explicit `thermal_file` sensor is required. Mining refuses to start if thermal protection is enabled without an exact sensor. After three missed samples the miner applies a conservative cap; at `max_temp + 5°C` it pauses until hysteresis recovery.
+On Windows, the RX 9070 XT uses the AMD driver sensor with the same PCI bus, device and function as the selected OpenCL card. The reading is the highest available edge, memory or hotspot temperature. On Linux, check the selected AMD SMI index. A configured `thermal_file` takes precedence for a single card. It accepts degrees Celsius or a Linux hwmon `tempN_input` value in millidegrees.
+
+With a positive `max_temp_c`, the worker needs a matching sensor. Live mining reduces work at the limit and pauses five degrees above it. Three missed samples trigger a conservative cap. The offline 16-round benchmark stops at the limit or if the selected sensor stops reporting. A zero limit leaves live monitoring in reporting mode.
 
 Hashrate units are selected automatically (`H/s`, `kH/s` or `MH/s`). Watts, kH/J and daily values are estimates unless an external telemetry source is supplied.
 

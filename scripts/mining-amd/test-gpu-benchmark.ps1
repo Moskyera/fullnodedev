@@ -7,6 +7,7 @@ api_token = synthetic
 pool_worker = ignore
 [efficiency]
 max_temp_c = 73
+thermal_gpu_index = 1
 mode = profit
 [gpu]
 use_opencl = true
@@ -18,7 +19,7 @@ opencl_dir = ../../x16rs/opencl/
 '@
 $ini = New-BenchmarkIni $source
 foreach ($line in @('benchmark_seconds = 90','mode = max','cpu_assist = false','max_temp_c = 73',
-                    'device_ids = 1','opencl_dir = ../../x16rs/opencl/')) {
+                    'device_ids = 1','thermal_gpu_index = 1','opencl_dir = ../../x16rs/opencl/')) {
     if (!$ini.Contains($line)) { throw "Missing $line" }
 }
 if ($ini -match 'invalid.invalid|api_token|pool_worker|synthetic') { throw 'Copied network settings' }

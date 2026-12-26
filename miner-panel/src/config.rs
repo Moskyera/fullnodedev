@@ -34,7 +34,8 @@ pub struct PanelSettings {
     pub idle_start_hour: u32,
     pub idle_end_hour: u32,
     pub benchmark_fine_sweep: bool,
-    pub thermal_gpu_index: u32,
+    pub thermal_gpu_index: Option<u32>,
+    pub thermal_file: String,
     pub work_groups: u32,
     pub unit_size: u32,
     /// poworker: max nonce searched per batch (default u32::MAX).
@@ -148,6 +149,8 @@ pub struct LoadedPanelIni {
     pub power_cost_kwh: Option<f64>,
     pub hac_price: Option<f64>,
     pub max_temp_c: Option<u32>,
+    pub thermal_gpu_index: Option<u32>,
+    pub thermal_file: String,
     pub pause_if_unprofitable: Option<bool>,
     pub benchmark_seconds: Option<u32>,
     pub use_cuda: Option<bool>,
@@ -175,10 +178,23 @@ fn section_map(content: &str, section: &str) -> HashMap<String, String> {
             continue;
         }
         if let Some((k, v)) = trimmed.split_once('=') {
-            out.insert(
-                k.trim().to_lowercase(),
-                v.split(';').next().unwrap_or(v).trim().to_string(),
-            );
+            let key = k.trim().to_lowercase();
+            if key == "thermal_gpu_index" && v.ends_with("; panel-auto") {
+                out.remove(&key);
+                continue;
+            }
+            // Match the worker's comment boundaries so paths such as a#b
+            // survive a save, while trailing INI comments stay out of values.
+            let value = if key == "thermal_file" {
+                v.match_indices([';', '#'])
+                    .find(|(i, _)| *i == 0 || v[..*i].ends_with(char::is_whitespace))
+                    .map_or(v, |(i, _)| &v[..i])
+            } else if key == "thermal_gpu_index" {
+                v.split([';', '#']).next().unwrap_or(v)
+            } else {
+                v.split(';').next().unwrap_or(v)
+            };
+            out.insert(key, value.trim().to_string());
         }
     }
     out
@@ -231,7 +247,9 @@ pub fn load_panel_ini(path: &Path) -> LoadedPanelIni {
         unit_size: gpu.get("unit_size").and_then(|v| parse_u32(v)),
         platform_id: gpu.get("platform_id").and_then(|v| parse_u32(v)),
         device_id: gpu
-            .get("device_ids")
+            .get("cuda_device")
+            .filter(|_| use_cuda == Some(true))
+            .or_else(|| gpu.get("device_ids"))
             .and_then(|v| v.split(',').next())
             .and_then(|v| parse_u32(v)),
         connect: root_value(&content, "connect"),
@@ -239,6 +257,8 @@ pub fn load_panel_ini(path: &Path) -> LoadedPanelIni {
         power_cost_kwh: eff.get("power_cost_kwh").and_then(|v| parse_f64(v)),
         hac_price: eff.get("hac_price").and_then(|v| parse_f64(v)),
         max_temp_c: eff.get("max_temp_c").and_then(|v| parse_u32(v)),
+        thermal_gpu_index: eff.get("thermal_gpu_index").and_then(|v| parse_u32(v)),
+        thermal_file: eff.get("thermal_file").cloned().unwrap_or_default(),
         pause_if_unprofitable: eff
             .get("pause_if_unprofitable")
             .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes")),
@@ -440,6 +460,7 @@ pause_if_unprofitable = {pause_unprofitable}
 benchmark_seconds = {benchmark_seconds}
 benchmark_fine_sweep = {fine_sweep}
 thermal_gpu_index = {thermal_gpu}
+thermal_file = {thermal_file}
 stats_file = {stats_file}
 ",
         mode = mode,
@@ -457,7 +478,11 @@ stats_file = {stats_file}
         pause_unprofitable = s.pause_if_unprofitable,
         benchmark_seconds = s.benchmark_seconds,
         fine_sweep = s.benchmark_fine_sweep,
-        thermal_gpu = s.thermal_gpu_index,
+        thermal_gpu = s.thermal_gpu_index.map_or_else(
+            || format!("{} ; panel-auto", s.device_id),
+            |index| index.to_string(),
+        ),
+        thermal_file = s.thermal_file,
         stats_file = s.stats_file,
     )
 }
@@ -662,13 +687,53 @@ mod write_tuning_tests {
             idle_start_hour: 255,
             idle_end_hour: 255,
             benchmark_fine_sweep: false,
-            thermal_gpu_index: 0,
+            thermal_gpu_index: None,
+            thermal_file: String::new(),
             work_groups: wg,
             unit_size: us,
             nonce_max: u32::MAX,
             notice_wait: 45,
             pool_worker: String::new(),
         }
+    }
+
+    #[test]
+    fn thermal_source_survives_save_tune_and_device_changes() {
+        let gpu = gpu_presets()
+            .into_iter()
+            .find(|g| g.slug == "rx9070xt")
+            .unwrap();
+        let mut settings = panel_with_wg(&gpu, 64, 64);
+        let path = std::env::temp_dir().join(format!("panel-thermal-{}.ini", std::process::id()));
+        std::fs::write(&path, "[gpu]\ndevice_ids = 3\n[efficiency]\nthermal_gpu_index = 7 # SMI\nthermal_file = sensors/card#2;gpu.txt ; note\n").unwrap();
+        let loaded = load_panel_ini(&path);
+        assert_eq!(loaded.thermal_gpu_index, Some(7));
+        assert_eq!(loaded.thermal_file, "sensors/card#2;gpu.txt");
+        settings.thermal_gpu_index = loaded.thermal_gpu_index;
+        settings.thermal_file = loaded.thermal_file;
+        settings.device_id = 3;
+        write_poworker_config(&path, &settings).unwrap();
+        assert_eq!(load_panel_ini(&path).thermal_gpu_index, Some(7));
+        write_poworker_benchmark_config(&path, &settings, 90).unwrap();
+        let tune = load_panel_ini(&path);
+        assert_eq!(tune.thermal_gpu_index, Some(7));
+        assert_eq!(tune.thermal_file, settings.thermal_file);
+        assert_eq!(tune.max_temp_c, Some(settings.max_temp_c));
+        settings.thermal_gpu_index = None;
+        for id in [0, 2] {
+            settings.device_id = id;
+            write_poworker_config(&path, &settings).unwrap();
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(raw.contains(&format!("thermal_gpu_index = {id} ; panel-auto")));
+            assert_eq!(load_panel_ini(&path).thermal_gpu_index, None);
+        }
+        std::fs::write(
+            &path,
+            "[gpu]\nuse_cuda = true\ncuda_device = 2\ndevice_ids = 0\n",
+        )
+        .unwrap();
+        assert_eq!(load_panel_ini(&path).device_id, Some(2));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1118,6 +1183,7 @@ impl PanelSettings {
             idle_end_hour: self.idle_end_hour,
             benchmark_fine_sweep: self.benchmark_fine_sweep,
             thermal_gpu_index: self.thermal_gpu_index,
+            thermal_file: self.thermal_file.clone(),
             work_groups: self.work_groups,
             unit_size: self.unit_size,
             nonce_max: self.nonce_max,

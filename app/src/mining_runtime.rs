@@ -782,6 +782,8 @@ fn no_sensor_reason(vendor: crate::gpu_arch::GpuVendor, gpu_index: u32) -> Strin
     format!("no exact temperature sensor for {vendor:?} GPU {gpu_index}; {supported}")
 }
 
+pub(crate) type SensorIdentity = (crate::gpu_arch::GpuVendor, u32, Option<[u32; 3]>);
+
 /// Probe one sensor per GPU identity and return them with the hottest initial
 /// reading, or the reason there is no usable sensor.
 ///
@@ -791,16 +793,16 @@ fn no_sensor_reason(vendor: crate::gpu_arch::GpuVendor, gpu_index: u32) -> Strin
 /// runs on the monitor thread instead, where nothing waits for it.
 fn detect_thermal_sensors(
     thermal_file: &str,
-    identities: &[(crate::gpu_arch::GpuVendor, u32)],
+    identities: &[SensorIdentity],
 ) -> Result<(Vec<crate::efficiency::GpuTempSensorBackend>, f32), String> {
     let mut sensors = Vec::with_capacity(identities.len());
     let mut hottest: Option<f32> = None;
-    for &(vendor, gpu_index) in identities {
+    for &(vendor, gpu_index, pci_bdf) in identities {
         // The single configured thermal_file describes the first identity only;
         // the caller has already refused to let it stand in for several GPUs.
         let file = if sensors.is_empty() { thermal_file } else { "" };
         let Some((sensor, temp)) =
-            crate::efficiency::detect_gpu_temp_sensor(file, gpu_index, vendor)
+            crate::efficiency::detect_device_sensor(file, gpu_index, vendor, pci_bdf)
         else {
             return Err(no_sensor_reason(vendor, gpu_index));
         };
@@ -827,7 +829,7 @@ fn detect_thermal_sensors(
 fn spawn_reporting_only_thermal_monitor(
     runtime: &Arc<MiningRuntimeState>,
     thermal_file: String,
-    identities: Vec<(crate::gpu_arch::GpuVendor, u32)>,
+    identities: Vec<SensorIdentity>,
     stop_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) {
     let monitor_runtime = runtime.clone();
@@ -882,6 +884,20 @@ pub fn start_thermal_monitor(
     eff: &EfficiencyConf,
     configured_wg: u32,
     devices: &[(crate::gpu_arch::GpuVendor, u32)],
+    stop_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
+) {
+    let identities: Vec<_> = devices
+        .iter()
+        .map(|&(vendor, index)| (vendor, index, None))
+        .collect();
+    start_device_monitor(runtime, eff, configured_wg, &identities, stop_flag);
+}
+
+pub(crate) fn start_device_monitor(
+    runtime: &Arc<MiningRuntimeState>,
+    eff: &EfficiencyConf,
+    configured_wg: u32,
+    devices: &[SensorIdentity],
     stop_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) {
     let reporting_only = eff.max_temp_c == 0;
@@ -1097,6 +1113,7 @@ mod tests {
     ///   cargo test --release --features ocl -p app --lib \
     ///       report_real_board_power -- --ignored --nocapture
     #[test]
+    #[cfg(feature = "ocl")]
     #[ignore = "needs a real AMD GPU; run by hand at two load levels"]
     fn report_real_board_power() {
         use crate::efficiency::{EfficiencyConf, EfficiencyMode};
@@ -1126,11 +1143,13 @@ mod tests {
         };
         let runtime = MiningRuntimeState::new(48, 0);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        start_thermal_monitor(
+        let scan = crate::opencl_diag::scan_opencl();
+        let bdf = scan.pci_bdf(0, 0);
+        start_device_monitor(
             &runtime,
             &eff,
             48,
-            &[(crate::gpu_arch::GpuVendor::Amd, 0)],
+            &[(crate::gpu_arch::GpuVendor::Amd, 0, bdf)],
             Some(stop.clone()),
         );
 

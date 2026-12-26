@@ -4,18 +4,37 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use app::gpu_arch::{GpuVendor, detect_vendor};
 use app::opencl_diag::OpenClScan;
 
 const DIAGNOSE_TIMEOUT: Duration = Duration::from_secs(8);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const KILL_GRACE_PERIOD: Duration = Duration::from_millis(250);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SensorDevice {
+    pub platform: u32,
+    pub device: u32,
+    pub vendor: GpuVendor,
+    pub pci_bdf: Option<[u32; 3]>,
+}
+
+pub fn thermal_probe_valid(
+    selected: Option<SensorDevice>,
+    probed: Option<SensorDevice>,
+    reading: Option<(f32, bool)>,
+) -> bool {
+    selected.is_some()
+        && selected == probed
+        && reading.is_some_and(|(temp, _)| crate::stats_poll::valid_gpu_temp(temp))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct OpenClStatus {
     pub warnings: Vec<String>,
     /// A setup snapshot may help identify a card, but cannot authorise Start.
     pub cached: bool,
-    devices: Vec<(u32, u32, String)>,
+    devices: Vec<(SensorDevice, String)>,
     pub recommended_platform: Option<u32>,
     pub recommended_device: Option<u32>,
     pub recommended_slug: String,
@@ -41,8 +60,30 @@ impl OpenClStatus {
     pub fn selected_name(&self, platform: u32, device: u32) -> Option<&str> {
         self.devices
             .iter()
-            .find(|(p, d, _)| (*p, *d) == (platform, device))
-            .map(|(_, _, name)| name.as_str())
+            .find(|(card, _)| (card.platform, card.device) == (platform, device))
+            .map(|(_, name)| name.as_str())
+    }
+
+    pub fn sensor(&self, platform: u32, device: u32) -> Option<SensorDevice> {
+        if self.cached || !self.selection_is_usable(platform, device) {
+            return None;
+        }
+        self.devices.iter().find_map(|(card, _)| {
+            ((card.platform, card.device) == (platform, device)).then_some(*card)
+        })
+    }
+
+    pub fn probe_sensor(
+        &self,
+        platform: u32,
+        device: u32,
+        prefer_recommended: bool,
+    ) -> Option<SensorDevice> {
+        if !prefer_recommended && self.selection_is_usable(platform, device) {
+            self.sensor(platform, device)
+        } else {
+            self.sensor(self.recommended_platform?, self.recommended_device?)
+        }
     }
 
     pub fn selected_summary(&self, platform: u32, device: u32) -> String {
@@ -214,10 +255,17 @@ fn scan_to_status(scan: &OpenClScan) -> OpenClStatus {
             .platforms
             .iter()
             .flat_map(|p| {
-                p.devices
-                    .iter()
-                    .filter(|d| d.is_discrete)
-                    .map(move |d| (p.index, d.index, d.name.clone()))
+                p.devices.iter().filter(|d| d.is_discrete).map(move |d| {
+                    (
+                        SensorDevice {
+                            platform: p.index,
+                            device: d.index,
+                            vendor: detect_vendor(&d.vendor, &d.name),
+                            pci_bdf: d.pci_bdf,
+                        },
+                        d.name.clone(),
+                    )
+                })
             })
             .collect(),
         warnings: scan.warnings.clone(),
@@ -347,18 +395,62 @@ mod tests {
 
     #[test]
     fn selected_device_is_distinct_from_recommended_and_missing_ids() {
-        let status = OpenClStatus {
+        let primary = SensorDevice {
+            platform: 0,
+            device: 3,
+            vendor: GpuVendor::Nvidia,
+            pci_bdf: Some([5, 0, 0]),
+        };
+        let manual = SensorDevice {
+            platform: 2,
+            device: 0,
+            vendor: detect_vendor("AMD", "Radeon"),
+            pci_bdf: Some([9, 0, 0]),
+        };
+        let mut status = OpenClStatus {
             recommended_platform: Some(0),
             recommended_device: Some(3),
             recommended_name: "Primary".into(),
             usable_devices: vec![(0, 3), (2, 0)],
-            devices: vec![(0, 3, "Primary".into()), (2, 0, "Manual".into())],
+            devices: vec![(primary, "Primary".into()), (manual, "Manual".into())],
             ..Default::default()
         };
         assert!(status.selected_summary(2, 0).contains("Manual"));
         assert!(!status.selected_summary(2, 0).contains("Primary"));
         assert!(status.selected_summary(0, 1).contains("unavailable"));
         assert!(status.selected_summary(0, 3).contains("Primary"));
+        assert_eq!(status.probe_sensor(2, 0, false), Some(manual));
+        assert_eq!(status.probe_sensor(2, 0, true), Some(primary));
+        assert_eq!(status.probe_sensor(0, 7, false), Some(primary));
+        assert_eq!(status.sensor(0, 0), None);
+        assert!(thermal_probe_valid(
+            Some(manual),
+            Some(manual),
+            Some((64.0, false))
+        ));
+        assert!(!thermal_probe_valid(
+            Some(primary),
+            Some(manual),
+            Some((64.0, true))
+        ));
+        assert!(!thermal_probe_valid(Some(manual), Some(manual), None));
+        assert!(!thermal_probe_valid(
+            Some(manual),
+            Some(manual),
+            Some((0.0, true))
+        ));
+        let changed_bus = SensorDevice {
+            pci_bdf: Some([10, 0, 0]),
+            ..manual
+        };
+        assert!(!thermal_probe_valid(
+            Some(manual),
+            Some(changed_bus),
+            Some((64.0, true))
+        ));
+        status.cached = true;
+        assert_eq!(status.probe_sensor(2, 0, false), None);
+        assert_eq!(status.probe_sensor(2, 0, true), None);
     }
 
     #[test]

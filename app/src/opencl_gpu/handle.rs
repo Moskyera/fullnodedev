@@ -47,7 +47,7 @@ pub struct OpenclGpuHandle {
     inner: Mutex<OpenCLResources>,
     snapshot: OpenclGpuSnapshot,
     oom: Mutex<GpuOomState>,
-    /// Failures since the last clean batch OR the last successful context rebuild.
+    /// Consecutive resource failures since the last clean batch or context rebuild.
     /// Drives the rebuild cadence only. The quarantine keeps its own count, which a
     /// rebuild must NOT reset, otherwise a card that rebuilds every few errors is
     /// retried forever with no alert.
@@ -55,6 +55,30 @@ pub struct OpenclGpuHandle {
     /// Transient faults back off. A verified integrity fault lasts the session.
     pub(crate) quarantine: GpuQuarantine,
     cached_scan: Mutex<Option<OpenClScan>>,
+}
+
+/// Return the next work-group limit and whether a context rebuild is due.
+/// Other driver failures still feed the general quarantine policy.
+fn allocation_recovery(
+    oom: &GpuOomState,
+    err: &GpuBatchError,
+    enabled: bool,
+    experimental: bool,
+    failures: u32,
+    allocated: u32,
+) -> (u32, bool) {
+    let current = oom.effective_wg();
+    if !enabled || !err.is_out_of_resources() {
+        return (current, false);
+    }
+    let at_floor = current <= oom.floor_wg();
+    if experimental && !at_floor && failures < 3 {
+        return (current, false);
+    }
+    let next = oom.record_error(allocated, true);
+    let rebuild =
+        next < current || (at_floor && experimental && failures > 0 && failures.is_multiple_of(5));
+    (next, rebuild)
 }
 
 impl OpenclGpuHandle {
@@ -74,8 +98,23 @@ impl OpenclGpuHandle {
         })
     }
 
+    /// Actual platform and device selected when this handle was opened.
+    pub fn opencl_location(&self) -> (u32, u32) {
+        (self.snapshot.platform_id, self.snapshot.device_id)
+    }
+
+    pub fn sensor_pci_bdf(&self) -> Option<[u32; 3]> {
+        let (platform, device) = self.opencl_location();
+        self.cached_scan
+            .lock()
+            .ok()?
+            .as_ref()?
+            .pci_bdf(platform, device)
+    }
+
     pub(crate) fn device_label(&self) -> String {
-        format!("{}:{}", self.snapshot.platform_id, self.snapshot.device_id)
+        let (platform, device) = self.opencl_location();
+        format!("{platform}:{device}")
     }
 
     /// Gate one batch. True while this device is quarantined and must not be given
@@ -223,9 +262,14 @@ impl OpenclGpuHandle {
         let arch_limits = ArchLimits::for_slug(&res.arch_slug);
         let experimental = arch_limits.is_experimental();
         let mut oom = self.oom.lock().unwrap_or_else(|e| e.into_inner());
-        let cur_eff = oom.effective_wg();
-        let at_floor = cur_eff <= oom.floor_wg();
-        let n = self.consecutive_errors.fetch_add(1, Relaxed) + 1;
+        let n = if err.is_out_of_resources() {
+            self.consecutive_errors
+                .fetch_add(1, Relaxed)
+                .saturating_add(1)
+        } else {
+            self.consecutive_errors.store(0, Relaxed);
+            0
+        };
         // Same policy as CUDA, and deliberately NOT conditioned on being at the
         // work_groups floor: an arch whose floor is never reached used to be
         // retried forever with no alert at all. Park the device for a growing
@@ -246,25 +290,14 @@ impl OpenclGpuHandle {
             );
             return;
         }
-        let retry_only =
-            experimental && err.is_out_of_resources() && oom_fallback && !at_floor && n < 3;
-        let next_wg = if retry_only {
-            cur_eff
-        } else {
-            oom.record_error(res_wg, oom_fallback)
-        };
-        let wg_reduced = next_wg < cur_eff;
+        let (next_wg, should_rebuild) =
+            allocation_recovery(&oom, &err, oom_fallback, experimental, n, res_wg);
         drop(oom);
         let thermal = runtime.thermal_workgroups_cap();
         runtime.report_gpu_workgroups(next_wg, thermal, configured_wg);
         soft_recover_opencl(&mut res);
-        let should_rebuild = if at_floor && experimental && err.is_out_of_resources() && n >= 5 {
-            true
-        } else {
-            wg_reduced && (n >= 2 || err.is_out_of_resources())
-        };
         if should_rebuild {
-            let rebuild_wg = if wg_reduced { next_wg } else { cur_eff.max(1) };
+            let rebuild_wg = next_wg;
             let scan = self
                 .cached_scan
                 .lock()
@@ -278,11 +311,16 @@ impl OpenclGpuHandle {
                         if let Ok(mut oom) = self.oom.lock() {
                             oom.sync_effective(synced_wg);
                         }
+                        runtime.report_gpu_workgroups(
+                            synced_wg,
+                            runtime.thermal_workgroups_cap(),
+                            configured_wg,
+                        );
                         self.consecutive_errors.store(0, Relaxed);
                         wlogerr!(
                             "[OpenCL] Rebuilt GPU context (errors={}, work_groups={})",
                             n,
-                            rebuild_wg
+                            synced_wg
                         );
                     }
                     Err(e) => wlogerr!("[OpenCL] Context rebuild failed: {}", e),
@@ -334,6 +372,17 @@ impl OpenclGpuHandle {
             None => Err("no cached OpenCL scan".to_string()),
         };
         match rebuilt {
+            Ok(new_res) if new_res.workgroups <= res.workgroups => {
+                // A failed attempt to grow can itself recover at a smaller
+                // allocation. Keep the known-good buffers in that case.
+                let current = res.workgroups;
+                drop(new_res);
+                drop(res);
+                if let Ok(mut oom) = self.oom.lock() {
+                    oom.sync_effective(current);
+                }
+                wlogln!("[OpenCL] Keeping the working GPU context at work_groups={current}.");
+            }
             Ok(new_res) => {
                 let synced_wg = new_res.workgroups;
                 *res = new_res;
@@ -389,4 +438,45 @@ fn rebuild_opencl_gpu(
         return Err("OpenCL reinit returned no devices".into());
     }
     Ok(devices.remove(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_pressure_can_reduce_the_allocation_and_rebuilds_are_bounded() {
+        let mut oom = GpuOomState::new(64);
+        oom.configure_floor(0, 256, 64, 64, "gfx1201");
+        let pressure = GpuBatchError::from_message("buffer: CL_MEM_OBJECT_ALLOCATION_FAILURE");
+        let invalid = GpuBatchError::from_message("OpenCL error -54");
+        assert_eq!(
+            allocation_recovery(&oom, &invalid, true, true, 3, 64),
+            (64, false)
+        );
+        assert_eq!(
+            allocation_recovery(&oom, &pressure, false, true, 3, 64),
+            (64, false)
+        );
+        assert_eq!(
+            allocation_recovery(&oom, &pressure, true, true, 2, 64),
+            (64, false)
+        );
+        assert_eq!(
+            allocation_recovery(&oom, &pressure, true, true, 3, 64),
+            (32, true)
+        );
+        assert_eq!(
+            allocation_recovery(&oom, &pressure, true, true, 5, 32),
+            (32, true)
+        );
+        assert_eq!(
+            allocation_recovery(&oom, &pressure, true, true, 6, 32),
+            (32, false)
+        );
+        assert_eq!(
+            allocation_recovery(&oom, &invalid, true, true, 10, 32),
+            (32, false)
+        );
+    }
 }

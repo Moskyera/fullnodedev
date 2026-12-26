@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OpenClDeviceEntry {
     pub index: u32,
+    /// Physical bus, device and function. Platform-local ordinals can repeat.
+    #[serde(default)]
+    pub pci_bdf: Option<[u32; 3]>,
     pub name: String,
     pub slug: String,
     pub vendor: String,
@@ -41,6 +44,39 @@ pub struct OpenClScan {
     pub recommended: Option<OpenClSelection>,
 }
 
+impl OpenClScan {
+    pub fn pci_bdf(&self, platform: u32, device: u32) -> Option<[u32; 3]> {
+        self.platforms
+            .iter()
+            .find(|p| p.index == platform)?
+            .devices
+            .iter()
+            .find(|d| d.index == device)?
+            .pci_bdf
+    }
+}
+
+// cl_amd_device_attribute_query reports a 24-byte cl_device_topology_amd.
+// The PCIE variant stores its type, 17 reserved bytes, then bus, device, function.
+#[cfg(any(feature = "ocl", test))]
+fn amd_pci_bdf(raw: &[u8]) -> Option<[u32; 3]> {
+    if raw.len() != 24
+        || u32::from_ne_bytes(raw[..4].try_into().ok()?) != 1
+        || raw[22] > 31
+        || raw[23] > 7
+    {
+        return None;
+    }
+    Some([raw[21] as u32, raw[22] as u32, raw[23] as u32])
+}
+
+#[cfg(feature = "ocl")]
+fn device_pci_bdf(device: &ocl::Device) -> Option<[u32; 3]> {
+    const CL_DEVICE_TOPOLOGY_AMD: u32 = 0x4037;
+    let raw = ocl::core::get_device_info_raw(device.as_core(), CL_DEVICE_TOPOLOGY_AMD).ok()?;
+    amd_pci_bdf(&raw)
+}
+
 /// Parse `3679` from strings like `OpenCL 2.1 AMD-APP (3679.0)`.
 pub fn parse_amd_app_build(version: &str) -> Option<u32> {
     let upper = version.to_uppercase();
@@ -55,6 +91,18 @@ pub fn parse_amd_app_build(version: &str) -> Option<u32> {
 #[cfg(test)]
 mod parse_tests {
     use super::parse_amd_app_build;
+
+    #[test]
+    fn only_a_valid_pcie_topology_identifies_a_sensor() {
+        let mut raw = [0u8; 24];
+        raw[21..].copy_from_slice(&[196, 4, 1]);
+        assert_eq!(super::amd_pci_bdf(&raw), None);
+        raw[..4].copy_from_slice(&1u32.to_ne_bytes());
+        assert_eq!(super::amd_pci_bdf(&raw), Some([196, 4, 1]));
+        assert_eq!(super::amd_pci_bdf(&raw[..23]), None);
+        raw[23] = 8;
+        assert_eq!(super::amd_pci_bdf(&raw), None);
+    }
 
     #[test]
     fn parses_amd_app_build() {
@@ -182,6 +230,7 @@ pub fn scan_opencl() -> OpenClScan {
             };
             devices.push(OpenClDeviceEntry {
                 index: di as u32,
+                pci_bdf: if is_amd { device_pci_bdf(device) } else { None },
                 name: dname,
                 slug,
                 vendor: dvendor,
@@ -464,6 +513,7 @@ mod resolve_tests {
     fn dev(idx: u32, slug: &str, cu: u32, discrete: bool) -> OpenClDeviceEntry {
         OpenClDeviceEntry {
             index: idx,
+            pci_bdf: None,
             name: slug.into(),
             slug: slug.into(),
             vendor: "Advanced Micro Devices, Inc.".into(),
@@ -514,6 +564,7 @@ mod resolve_tests {
     fn opencl_recommendation_falls_back_to_non_amd_discrete_gpu() {
         let device = OpenClDeviceEntry {
             index: 0,
+            pci_bdf: None,
             name: "NVIDIA GeForce RTX 4070".into(),
             slug: "rtx4070".into(),
             vendor: "NVIDIA Corporation".into(),

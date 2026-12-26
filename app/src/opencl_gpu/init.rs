@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use crate::efficiency::clamp_workgroups_for_vram_with_floor;
 use crate::gpu_arch::{self, ArchLimits, GpuVendor};
+use crate::gpu_oom::is_opencl_oom_error;
 use crate::opencl_diag::OpenClScan;
-use ocl::enums::DeviceInfo;
+use ocl::enums::{DeviceInfo, DeviceInfoResult};
 use ocl::{Context, Device, Program};
 
 use super::compile::{
@@ -63,10 +64,71 @@ fn validated_device_ids(configured: &[u32], available: usize) -> Vec<u32> {
 }
 
 fn next_recovery_workgroups(current: u32, floor: u32) -> Option<u32> {
+    let floor = floor.max(1);
     if current <= floor {
         None
     } else {
         Some((current / 2).max(floor))
+    }
+}
+
+/// Total VRAM and the largest single buffer allowed by a driver are distinct
+/// limits. The largest worker buffer stores one 32-byte result per nonce.
+fn limit_single_buffer(
+    requested: u32,
+    floor: u32,
+    local_size: u32,
+    unit_size: u32,
+    max_bytes: u64,
+) -> Result<u32, String> {
+    let per_group = u64::from(local_size)
+        .checked_mul(u64::from(unit_size))
+        .and_then(|n| n.checked_mul(super::resources::HASH_WIDTH as u64))
+        .filter(|&n| n > 0)
+        .ok_or_else(|| "invalid OpenCL buffer dimensions".to_string())?;
+    if max_bytes == 0 {
+        return Ok(requested);
+    }
+    let fits = (max_bytes / per_group).min(u64::from(requested)) as u32;
+    if fits < floor.max(1).min(requested) {
+        return Err(format!(
+            "single buffer limit {max_bytes} bytes allows {fits} work groups, below the minimum {floor}"
+        ));
+    }
+    Ok(fits)
+}
+
+fn is_integrity_failure(message: &str) -> bool {
+    message.contains("integrity self-test failed")
+}
+
+/// Each attempt builds the buffers and runs verification. Retry only resource
+/// failures, strictly decreasing to the device floor, and retain the last cause.
+fn allocate_with_recovery<T>(
+    mut groups: u32,
+    floor: u32,
+    quiet: bool,
+    mut allocate: impl FnMut(u32) -> Result<T, String>,
+) -> Result<T, (u32, String)> {
+    loop {
+        let error = match allocate(groups) {
+            Ok(resources) => return Ok(resources),
+            Err(error) => error,
+        };
+        // A CPU/GPU comparison failure is deterministic. A smaller allocation
+        // must never turn a known integrity failure into a successful startup.
+        if is_integrity_failure(&error) || !is_opencl_oom_error(&error) {
+            return Err((groups, error));
+        }
+        let Some(next) = next_recovery_workgroups(groups, floor) else {
+            return Err((groups, error));
+        };
+        if !quiet {
+            wlogerr!(
+                "[OpenCL] Resource failure at work_groups={groups}. Retrying at {next}. {error}"
+            );
+        }
+        groups = next;
     }
 }
 
@@ -98,7 +160,7 @@ pub fn initialize_opencl(
 /// A failed self-test must stop retries for that device, including attempts
 /// to rebuild its context after a transient fault.
 fn report_integrity_failure(device_id: u32, error: &str, failed: &mut bool) -> bool {
-    if !error.contains("integrity self-test failed") {
+    if !is_integrity_failure(error) {
         return false;
     }
     *failed = true;
@@ -248,7 +310,7 @@ pub(crate) fn initialize_opencl_with_report(
         .collect();
 
     let mut opencl_resource_devices = Vec::with_capacity(devices.len());
-    'devices: for (device_id, device) in devices {
+    for (device_id, device) in devices {
         let device_name = device
             .name()
             .unwrap_or_else(|_| format!("device-{device_id}"));
@@ -284,10 +346,30 @@ pub(crate) fn initialize_opencl_with_report(
                 wg = clamped;
             }
         }
-        // Saturate rather than overflow: a large configured work_groups * localsize
-        // could wrap a u32, producing a tiny/zero global size and silent misconfig.
-        let num_work_items = wg.saturating_mul(*localsize);
-        let global_work_size = num_work_items;
+        if let Ok(DeviceInfoResult::MaxMemAllocSize(bytes)) =
+            device.info(DeviceInfo::MaxMemAllocSize)
+        {
+            match limit_single_buffer(
+                wg,
+                arch_limits.init_buffer_floor_wg,
+                *localsize,
+                *unitsize,
+                bytes,
+            ) {
+                Ok(limit) => {
+                    if limit < wg && !quiet {
+                        wlogln!(
+                            "[OpenCL] Device {device_id} single buffer limit {bytes} bytes. Reducing work_groups {wg} -> {limit}."
+                        );
+                    }
+                    wg = limit;
+                }
+                Err(error) => {
+                    wlogerr!("[OpenCL] Skipping device {device_id}. {error}");
+                    continue;
+                }
+            }
+        }
 
         wlogln!("-----------------------------------------");
         wlogln!("Device {}: {}", device_id, device_name);
@@ -415,76 +497,41 @@ pub(crate) fn initialize_opencl_with_report(
 
         let needs_queue_finish =
             gpu_arch::ArchLimits::needs_amd_queue_finish(&slug, amd_icd_count > 1);
-        match build_opencl_resources(
-            &program,
-            &queue,
-            wg,
-            *unitsize,
-            global_work_size,
-            vendor,
-            vram_bytes,
-            diamond_mining,
-            out_of_order,
-            needs_queue_finish,
-            &slug,
-        ) {
+        let resources =
+            allocate_with_recovery(wg, arch_limits.init_buffer_floor_wg, quiet, |groups| {
+                let global_work_size = groups
+                    .checked_mul(*localsize)
+                    .ok_or_else(|| "OpenCL launch size overflow".to_string())?;
+                build_opencl_resources(
+                    &program,
+                    &queue,
+                    groups,
+                    *unitsize,
+                    global_work_size,
+                    vendor,
+                    vram_bytes,
+                    diamond_mining,
+                    out_of_order,
+                    needs_queue_finish,
+                    &slug,
+                )
+            });
+        match resources {
             Ok(mut res) => {
+                if res.workgroups < wg && !quiet {
+                    wlogln!(
+                        "[OpenCL] Device {device_id} recovered with work_groups={}",
+                        res.workgroups
+                    );
+                }
                 res.platform_index = resolved_platform;
                 res.device_index = device_id;
                 opencl_resource_devices.push(res);
             }
-            Err(e) => {
-                // A Groestl integrity self-test failure is deterministic; it is NOT
-                // a VRAM shortage, so shrinking work_groups just re-runs the same
-                // failing test and prints a misleading "insufficient VRAM". Report it
-                // as the integrity failure it is and skip the recovery loop.
-                if report_integrity_failure(device_id, &e, integrity_failed) {
-                    continue;
-                }
-                wlogerr!(
-                    "[efficiency] OpenCL buffer init failed at work_groups={}: {}",
-                    wg,
-                    e
-                );
-                let mut built = false;
-                let wg_floor = arch_limits.init_buffer_floor_wg;
-                let mut reduced = next_recovery_workgroups(wg, wg_floor);
-                while let Some(candidate) = reduced {
-                    let gws = candidate * localsize;
-                    match build_opencl_resources(
-                        &program,
-                        &queue,
-                        candidate,
-                        *unitsize,
-                        gws,
-                        vendor,
-                        vram_bytes,
-                        diamond_mining,
-                        out_of_order,
-                        needs_queue_finish,
-                        &slug,
-                    ) {
-                        Ok(mut res) => {
-                            if !quiet {
-                                wlogln!("[efficiency] Recovered with work_groups={candidate}");
-                            }
-                            res.platform_index = resolved_platform;
-                            res.device_index = device_id;
-                            opencl_resource_devices.push(res);
-                            built = true;
-                            break;
-                        }
-                        Err(e) if report_integrity_failure(device_id, &e, integrity_failed) => {
-                            continue 'devices;
-                        }
-                        Err(_) => {}
-                    }
-                    reduced = next_recovery_workgroups(candidate, wg_floor);
-                }
-                if !built {
+            Err((groups, error)) => {
+                if !report_integrity_failure(device_id, &error, integrity_failed) {
                     wlogerr!(
-                        "[efficiency] Skipping device {}: insufficient VRAM",
-                        device_id
+                        "[OpenCL] Skipping device {device_id} at work_groups={groups}. {error}"
                     );
                 }
             }
@@ -497,6 +544,87 @@ pub(crate) fn initialize_opencl_with_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_buffer_can_be_smaller_than_the_total_vram_budget() {
+        let bytes_per_group = 256 * 192 * 32;
+        assert_eq!(limit_single_buffer(64, 32, 256, 192, 0), Ok(64));
+        assert_eq!(
+            limit_single_buffer(64, 32, 256, 192, 80 * bytes_per_group),
+            Ok(64)
+        );
+        assert_eq!(
+            limit_single_buffer(64, 32, 256, 192, 48 * bytes_per_group),
+            Ok(48)
+        );
+        assert_eq!(
+            limit_single_buffer(64, 32, 256, 192, 32 * bytes_per_group),
+            Ok(32)
+        );
+        assert!(limit_single_buffer(64, 32, 256, 192, 32 * bytes_per_group - 1).is_err());
+        assert!(limit_single_buffer(64, 32, 256, 0, u64::MAX).is_err());
+        assert!(limit_single_buffer(64, 32, u32::MAX, u32::MAX, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn allocation_retries_only_pressure_and_includes_verification_on_every_attempt() {
+        let mut attempts = Vec::new();
+        let result = allocate_with_recovery(768, 256, true, |groups| {
+            attempts.push(groups);
+            match groups {
+                768 => Err("buffer: CL_MEM_OBJECT_ALLOCATION_FAILURE".into()),
+                384 => Err("X16RS repeat=16 self-test dispatch: CL_OUT_OF_RESOURCES".into()),
+                256 => Ok(groups),
+                _ => panic!("unexpected allocation at {groups}"),
+            }
+        });
+        assert_eq!(result, Ok(256));
+        assert_eq!(attempts, [768, 384, 256]);
+    }
+
+    #[test]
+    fn allocation_stops_at_the_floor_and_keeps_the_final_error() {
+        let mut attempts = Vec::new();
+        let result = allocate_with_recovery::<()>(48, 32, true, |groups| {
+            attempts.push(groups);
+            Err(if groups == 48 {
+                "buffer: CL_OUT_OF_RESOURCES".into()
+            } else {
+                "readback: CL_OUT_OF_HOST_MEMORY".into()
+            })
+        });
+        assert_eq!(attempts, [48, 32]);
+        assert_eq!(result, Err((32, "readback: CL_OUT_OF_HOST_MEMORY".into())));
+    }
+
+    #[test]
+    fn a_mismatch_or_unrelated_driver_fault_cannot_be_retried_as_memory_pressure() {
+        for error in [
+            "X16RS repeat=16 integrity self-test failed: CPU/GPU disagreement",
+            "gfx1201 Groestl integrity self-test failed: CL_OUT_OF_RESOURCES",
+            "X16RS repeat=16 self-test dispatch: error -54",
+            "CL_INVALID_KERNEL_ARGS",
+        ] {
+            for after_pressure in [false, true] {
+                let mut attempts = Vec::new();
+                let result = allocate_with_recovery::<()>(128, 32, true, |groups| {
+                    attempts.push(groups);
+                    if groups == 128 && after_pressure {
+                        Err("CL_OUT_OF_RESOURCES".into())
+                    } else {
+                        Err(error.into())
+                    }
+                });
+                let expected = if after_pressure {
+                    vec![128, 64]
+                } else {
+                    vec![128]
+                };
+                assert_eq!(attempts, expected);
+                assert_eq!(result, Err((*attempts.last().unwrap(), error.into())));
+            }
+        }
+    }
 
     #[test]
     fn a_failed_startup_or_rebuild_check_is_distinct_from_a_resource_error() {

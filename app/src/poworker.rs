@@ -82,7 +82,20 @@ impl PoWorkConf {
     pub fn new(ini: &IniObj) -> PoWorkConf {
         let sec = &ini_section(ini, "default"); // default = root
         let sec_gpu = &ini_section(ini, "gpu");
-        let efficiency = EfficiencyConf::from_ini(ini);
+        let mut efficiency = EfficiencyConf::from_ini(ini);
+        if ini_must(ini_section(ini, "efficiency"), "thermal_gpu_index", "")
+            .trim()
+            .is_empty()
+        {
+            efficiency.thermal_gpu_index = if ini_must_bool(sec_gpu, "use_cuda", false) {
+                ini_must_u64(sec_gpu, "cuda_device", 0) as u32
+            } else {
+                ini_must(sec_gpu, "device_ids", "")
+                    .trim()
+                    .parse()
+                    .unwrap_or(0)
+            };
+        }
         let tuning = resolve_gpu_tuning(sec_gpu, &efficiency);
         let configured_supervene = ini_must_u64(sec, "supervene", 2) as u32;
         let active = efficiency.initial_active_supervene(configured_supervene);
@@ -162,14 +175,7 @@ pub fn poworker() {
     // Mainnet-representative (x16rs repeat=16) benchmark. Runs only when
     // HACASH_REPEAT16_BENCH_SECONDS is set to a positive integer, then exits.
     // Zero-touch when the variable is unset; see bench_mainnet_repeat16.rs.
-    if crate::bench_mainnet_repeat16::run_from_env(
-        &cnf.opencldir,
-        &cnf.platformid,
-        &cnf.deviceids,
-        &cnf.workgroups,
-        &cnf.localsize,
-        &cnf.unitsize,
-    ) {
+    if crate::bench_mainnet_repeat16::run_from_env(&cnf) {
         return;
     }
     if cnf.efficiency.benchmark_seconds > 0 {
@@ -790,11 +796,7 @@ fn run_cuda_benchmark(cnf: &PoWorkConf, config_path: &str) {
     // nvidia-smi's `-i` index and the CUDA device index are the same ordering on
     // a default setup, so the sensor follows the card being tuned unless the
     // operator named a different one in [efficiency] thermal_gpu_index.
-    let sensor_index = if cnf.efficiency.thermal_gpu_index != 0 {
-        cnf.efficiency.thermal_gpu_index
-    } else {
-        cnf.cudadevice.max(0) as u32
-    };
+    let sensor_index = cnf.efficiency.thermal_gpu_index;
 
     let request = crate::autotune16::TuneRequest {
         target: crate::autotune16::TuneTarget::Cuda {
@@ -811,6 +813,7 @@ fn run_cuda_benchmark(cnf: &PoWorkConf, config_path: &str) {
         estimated_watts: cnf.efficiency.estimate_gpu_watts(&cnf.gpu_profile),
         thermal_file: cnf.efficiency.thermal_file.clone(),
         gpu_index: sensor_index,
+        pci_bdf: None,
         oracle_threads: autotune_oracle_threads(),
         headers: AUTOTUNE_CORPUS_HEADERS,
         proof_thresholds: AUTOTUNE_PROOF_THRESHOLDS,
@@ -906,6 +909,7 @@ fn run_opencl_benchmark(cnf: &PoWorkConf, config_path: &str) {
         let max_wg = probe[0].workgroups;
         let max_us = limits.max_unit_size().max(32);
         let vendor = probe[0].vendor;
+        let pci_bdf = scan.pci_bdf(probe[0].platform_index, probe[0].device_index);
         drop(probe);
 
         let request = crate::autotune16::TuneRequest {
@@ -925,6 +929,7 @@ fn run_opencl_benchmark(cnf: &PoWorkConf, config_path: &str) {
             estimated_watts: cnf.efficiency.estimate_gpu_watts(&cnf.gpu_profile),
             thermal_file: cnf.efficiency.thermal_file.clone(),
             gpu_index: cnf.efficiency.thermal_gpu_index,
+            pci_bdf,
             oracle_threads: autotune_oracle_threads(),
             headers: AUTOTUNE_CORPUS_HEADERS,
             proof_thresholds: AUTOTUNE_PROOF_THRESHOLDS,
@@ -981,6 +986,23 @@ debug = 0
         ));
         std::fs::write(&path, body).unwrap();
         path
+    }
+
+    #[test]
+    fn sensor_follows_a_single_device_unless_explicitly_configured() {
+        for (setting, expected) in [
+            ("", 2),
+            ("thermal_gpu_index = 0", 0),
+            ("thermal_gpu_index = 7", 7),
+        ] {
+            let path = temp_ini(
+                "sensor",
+                &format!("[efficiency]\n{setting}\n[gpu]\nuse_opencl = true\ndevice_ids = 2\n"),
+            );
+            let cfg = PoWorkConf::new(&sys::load_config_path(&path));
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(cfg.efficiency.thermal_gpu_index, expected);
+        }
     }
 
     /// Auto Tune on a CUDA rig is routed to the CUDA tuner, and a build that has

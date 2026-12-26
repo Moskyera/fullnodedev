@@ -33,7 +33,7 @@ impl GpuOomState {
         Self {
             base_workgroups: wg,
             effective_workgroups: AtomicU32::new(wg),
-            oom_floor_wg: OOM_FLOOR_WG,
+            oom_floor_wg: OOM_FLOOR_WG.min(wg),
             oom_reduced: AtomicBool::new(false),
             success_batches_since_oom: AtomicU32::new(0),
             oom_ramp_to_base: true,
@@ -80,7 +80,7 @@ impl GpuOomState {
             return self.workgroups(configured, None);
         }
         let cur = self.effective_workgroups.load(Relaxed).max(1);
-        let floor = self.oom_floor_wg.max(1);
+        let floor = self.floor_wg();
         let next = (cur / 2).max(floor);
         if next < cur {
             wlogerr!(
@@ -97,7 +97,9 @@ impl GpuOomState {
     }
 
     pub fn floor_wg(&self) -> u32 {
-        self.oom_floor_wg.max(1)
+        // A startup/rebuild allocation may already have fallen below the
+        // architectural floor. Memory pressure must never grow that allocation.
+        self.oom_floor_wg.max(1).min(self.effective_wg().max(1))
     }
 
     /// Adopt the work_groups a rebuilt context actually allocated.
@@ -451,7 +453,9 @@ pub enum GpuBatchError {
 
 impl GpuBatchError {
     pub fn from_message(msg: &str) -> Self {
-        if is_opencl_oom_error(msg) {
+        // Preserve the driver's actual status and the operation that failed.
+        // Host memory and device buffer failures need different remedies.
+        if msg == "CL_OUT_OF_RESOURCES" {
             Self::OutOfResources
         } else {
             Self::Other(msg.to_string())
@@ -459,7 +463,10 @@ impl GpuBatchError {
     }
 
     pub fn is_out_of_resources(&self) -> bool {
-        matches!(self, Self::OutOfResources)
+        match self {
+            Self::OutOfResources => true,
+            Self::Other(message) => is_opencl_oom_error(message),
+        }
     }
 
     pub fn display(&self) -> String {
@@ -471,12 +478,35 @@ impl GpuBatchError {
 }
 
 pub fn is_opencl_oom_error(err: &str) -> bool {
-    err.contains("OUT_OF_RESOURCES")
-        || err.contains("Out of resources")
-        || err.contains("out of resources")
-        || err.contains("CL_OUT_OF_RESOURCES")
-        || err.contains("error code -5")
-        || err.contains("error -5")
+    let lower = err.to_ascii_lowercase();
+    // Match whole status tokens. In particular -54 is CL_INVALID_WORK_GROUP_SIZE,
+    // and -61 is CL_INVALID_BUFFER_SIZE. Neither is evidence of memory pressure.
+    let mut previous = "";
+    for token in lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+        .filter(|s| !s.is_empty())
+    {
+        match token.strip_prefix("cl_").unwrap_or(token) {
+            "mem_object_allocation_failure"
+            | "memobjectallocationfailure"
+            | "out_of_resources"
+            | "outofresources"
+            | "out_of_host_memory"
+            | "outofhostmemory" => return true,
+            "-4" | "-5" | "-6"
+                if matches!(previous, "error" | "code" | "status" | "err")
+                    || token == lower.trim() =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        previous = token;
+    }
+    lower.contains("out of resources")
+        || lower.contains("out of host memory")
+        || lower.contains("out of device memory")
+        || lower.contains("memory object allocation failure")
 }
 
 #[cfg(feature = "ocl")]
@@ -488,6 +518,51 @@ pub fn from_ocl_error(err: &ocl::Error) -> GpuBatchError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resource_failures_preserve_the_status_and_operation() {
+        for message in [
+            "clCreateBuffer: CL_MEM_OBJECT_ALLOCATION_FAILURE (-4)",
+            "clEnqueueNDRangeKernel: CL_OUT_OF_RESOURCES",
+            "read hashes: CL_OUT_OF_HOST_MEMORY",
+            "buffer_global_hashes: MemObjectAllocationFailure",
+            "Out of resources",
+            "error code -4",
+            "OpenCL API error: -5",
+            "driver status (-6)",
+            "-5",
+        ] {
+            let error = GpuBatchError::from_message(message);
+            assert!(error.is_out_of_resources(), "{message}");
+            assert_eq!(error.display(), message);
+        }
+        for message in [
+            "OpenCL error -54",
+            "error code -51",
+            "error -42",
+            "status -61",
+            "CL_INVALID_WORK_GROUP_SIZE",
+            "CL_INVALID_KERNEL_ARGS",
+            "CL_OUT_OF_RESOURCES_UNKNOWN",
+            "device temperature -5 C",
+            "error -5abc",
+        ] {
+            assert!(
+                !GpuBatchError::from_message(message).is_out_of_resources(),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn resource_pressure_never_increases_a_reduced_allocation() {
+        let mut st = GpuOomState::new(2048);
+        st.configure_floor(0, 256, 96, 2048, "gfx1100");
+        st.sync_effective(256);
+        assert_eq!(st.floor_wg(), 256);
+        assert_eq!(st.record_error(2048, true), 256);
+        assert_eq!(st.effective_wg(), 256);
+    }
 
     #[test]
     fn oom_fallback_stops_at_512_floor() {

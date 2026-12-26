@@ -1095,21 +1095,29 @@ pub(crate) fn start_block_mining_workers(
         return false;
     }
 
-    let thermal_devices: Vec<_> = miner_backends
+    let mut thermal_devices: Vec<crate::mining_runtime::SensorIdentity> = miner_backends
         .iter()
         .filter_map(|backend| match backend {
             #[cfg(feature = "ocl")]
-            MinerBackend::Opencl(gpu) => Some(gpu.sensor_identity()),
+            MinerBackend::Opencl(gpu) => {
+                let (vendor, index) = gpu.sensor_identity();
+                Some((vendor, index, gpu.sensor_pci_bdf()))
+            }
             #[cfg(feature = "cuda")]
             MinerBackend::Cuda(_) => Some((
                 crate::gpu_arch::GpuVendor::Nvidia,
                 cnf.cudadevice.max(0) as u32,
+                None,
             )),
             MinerBackend::Cpu { .. } => None,
         })
         .collect();
     if !thermal_devices.is_empty() {
-        crate::mining_runtime::start_thermal_monitor(
+        // A single configured SMI sensor may only override a single GPU.
+        if let [(_, index, _)] = thermal_devices.as_mut_slice() {
+            *index = cnf.efficiency.thermal_gpu_index;
+        }
+        crate::mining_runtime::start_device_monitor(
             &cnf.runtime,
             &cnf.efficiency,
             cnf.workgroups,

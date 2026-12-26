@@ -487,6 +487,10 @@ jobs:
             Each OpenCL block device must first pass a 16-round comparison
             with the CPU. The worker also verifies candidates during mining.
             An integrity failure disables the device for the session.
+            OpenCL resource errors trigger bounded retries with smaller allocations.
+            The Windows panel, worker and Auto Tune match AMD temperature sensors
+            to the selected card by PCI address. The offline benchmark honors
+            your temperature limit.
 
             HAC supports OpenCL GPUs and a standalone CPU worker without OpenCL.
             Both packages include poworker-cpu. For CPU-only mining choose

@@ -12,7 +12,7 @@ select No GPU and at least one CPU thread, then restart. Both packages
 include poworker-cpu. Check the log for CPU work and confirm that the
 reward address belongs to you.
 
-Version 0.5.15 fixes incorrect GPU results reproduced on the RX 9070 XT.
+Version 0.5.16 fixes incorrect GPU results reproduced on the RX 9070 XT.
 Extract the entire archive into a new folder, including x16rs/opencl.
 Look for "X16RS repeat=16 CPU/GPU integrity self-test passed" in the log.
 HAC speeds count complete 16-round hashes. Run Auto Tune again before

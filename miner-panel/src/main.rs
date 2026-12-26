@@ -34,7 +34,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use app::efficiency::{EfficiencyMode, MiningStatsSnapshot};
-use app::gpu_arch::{GpuVendor, profile_vendor};
 use config::{
     BenchmarkConfigBackup, PanelSettings, apply_benchmark_ini, apply_loaded_ini,
     commit_benchmark_backup, create_benchmark_backup, interrupted_benchmark_backup, load_panel_ini,
@@ -44,6 +43,7 @@ use config::{
 use connect::{
     ConnectMode, PoolInfo, SOLO_DEFAULT, connect_port, load_pool_directory, normalize_connect,
 };
+use opencl_status::SensorDevice;
 
 /// Small UI preference file kept next to the panel, so the view a user picked
 /// is still there next time they open it.
@@ -101,22 +101,9 @@ enum OpenClAction {
 
 struct OpenClProbeResult {
     status: opencl_status::OpenClStatus,
-    /// `None` when thermal protection is disabled or no usable GPU exists.
-    thermal_available: Option<bool>,
-    /// Which vendor was asked, and whether anything on this machine reports that
-    /// GPU's power draw. `None` when there was no usable GPU to ask about.
-    ///
-    /// It decides whether Eco, Profit balance and Maximum hashrate are three
-    /// choices or one: with no per-candidate watt figure the tuner divides every
-    /// shape by the same configured constant, so all three rank identically and
-    /// an operator who picks Eco is handed Max. That is worth a line next to the
-    /// picker, and this is what tells the picker.
-    ///
-    /// The vendor is carried with the answer because the answer is only about
-    /// that vendor: an AMD card measured through the display driver says nothing
-    /// about the Intel card the operator switched the picker to a second later.
-    /// A mismatch means the panel has not asked yet, and it says nothing.
-    power_measured: Option<(GpuVendor, bool)>,
+    /// Keep a reading tied to the exact device, including across queued actions.
+    sensor: Option<SensorDevice>,
+    reading: Option<(f32, bool)>,
 }
 
 struct MinerApp {
@@ -147,6 +134,8 @@ struct MinerApp {
     hac_price: f32,
     platform_id: u32,
     device_id: u32,
+    thermal_gpu_index: Option<u32>,
+    thermal_file: String,
     use_cuda: bool,
     connect: String,
     connect_mode: ConnectMode,
@@ -199,10 +188,7 @@ struct MinerApp {
     tab: usize,
     logo_texture: Option<egui::TextureHandle>,
     opencl_status: opencl_status::OpenClStatus,
-    /// What the last probe found out about a GPU's power sensor, and which
-    /// vendor it asked. `None` until a probe has answered, which is why the mode
-    /// picker says nothing rather than guessing before then.
-    power_measured: Option<(GpuVendor, bool)>,
+    power_measured: Option<(SensorDevice, bool)>,
     opencl_probe_rx: Option<Receiver<OpenClProbeResult>>,
     pending_opencl_action: Option<OpenClAction>,
     auto_select_detected_gpu: bool,
@@ -370,6 +356,8 @@ impl MinerApp {
             hac_price,
             platform_id,
             device_id,
+            thermal_gpu_index: loaded_ini.thermal_gpu_index,
+            thermal_file: loaded_ini.thermal_file,
             use_cuda,
             connect,
             connect_mode,
@@ -603,7 +591,8 @@ impl MinerApp {
             idle_start_hour: 255,
             idle_end_hour: 255,
             benchmark_fine_sweep: true,
-            thermal_gpu_index: self.device_id,
+            thermal_gpu_index: self.thermal_gpu_index,
+            thermal_file: self.thermal_file.clone(),
             work_groups: self.work_groups,
             unit_size: self.unit_size,
             nonce_max: self.nonce_max,
@@ -665,7 +654,8 @@ impl MinerApp {
         let work_dir = self.work_dir.clone();
         let platform_id = self.platform_id;
         let device_id = self.device_id;
-        let thermal_required = self.max_temp_c > 0;
+        let thermal_file = self.thermal_file.clone();
+        let sensor_index = self.thermal_gpu_index;
         let prefer_recommended = self.auto_select_detected_gpu
             || matches!(
                 action,
@@ -674,37 +664,24 @@ impl MinerApp {
                         preserve_selection: false
                     }
             );
-        // The vendor decides which sensor could answer at all: AMD through the
-        // display driver or rocm-smi/amd-smi, NVIDIA through nvidia-smi, Intel
-        // through nothing. Taken from the chosen preset, which is the same thing
-        // `write_poworker_config` writes into `gpu_profile`.
-        let vendor = profile_vendor(self.gpu_presets[self.gpu_idx].profile);
         let (tx, rx) = mpsc::channel();
         let spawn_result = thread::Builder::new()
             .name("hacash-opencl-probe".to_string())
             .spawn(move || {
                 let status = opencl_status::load_opencl_status(&work_dir);
-                let sensor_device =
-                    if !prefer_recommended && status.selection_is_usable(platform_id, device_id) {
-                        device_id
-                    } else {
-                        status.recommended_device.unwrap_or(device_id)
-                    };
-                let thermal_available = if thermal_required && status.has_usable_device() {
-                    Some(app::efficiency::read_thermal_c_with_gpu("", sensor_device).is_some())
-                } else {
-                    None
-                };
-                let power_measured = status.has_usable_device().then(|| {
-                    (
-                        vendor,
-                        app::efficiency::board_power_is_measurable("", sensor_device, vendor),
+                let sensor = status.probe_sensor(platform_id, device_id, prefer_recommended);
+                let reading = sensor.and_then(|card| {
+                    app::efficiency::probe_device_sensor(
+                        &thermal_file,
+                        sensor_index.unwrap_or(card.device),
+                        card.vendor,
+                        card.pci_bdf,
                     )
                 });
                 let _ = tx.send(OpenClProbeResult {
                     status,
-                    thermal_available,
-                    power_measured,
+                    sensor,
+                    reading,
                 });
             });
         match spawn_result {
@@ -756,7 +733,9 @@ impl MinerApp {
         // the error paths below: whether the card reports watts is a fact about
         // the machine, and the mode picker needs it even when the probe found a
         // problem worth refusing on.
-        self.power_measured = result.power_measured;
+        self.power_measured = result
+            .sensor
+            .map(|card| (card, result.reading.is_some_and(|(_, measured)| measured)));
         if !status.has_usable_device() {
             let detail = status.warnings.first().cloned().unwrap_or_else(|| {
                 format!(
@@ -788,11 +767,16 @@ impl MinerApp {
                 kernel_dir.display()
             ));
         }
-        if self.max_temp_c > 0 && result.thermal_available != Some(true) {
-            return Err(
-                "GPU temperature sensor is unavailable. Keep Max temperature at 0 (off), or install a supported GPU sensor CLI: rocm-smi / amd-smi for AMD, or nvidia-smi for NVIDIA."
-                    .into(),
-            );
+        if self.max_temp_c > 0 {
+            let selected = self.opencl_status.sensor(self.platform_id, self.device_id);
+            if !opencl_status::thermal_probe_valid(selected, result.sensor, result.reading) {
+                return Err(format!(
+                    "{} (OpenCL {}:{}, thermal_file / thermal_gpu_index).",
+                    i18n::dash_labels(self.lang).temp_no_sensor,
+                    self.platform_id,
+                    self.device_id
+                ));
+            }
         }
         Ok(())
     }
@@ -908,14 +892,16 @@ impl MinerApp {
 
     /// Does this machine report the SELECTED GPU's power draw?
     ///
-    /// `None` until a probe has answered about the vendor now selected. That is
+    /// `None` until a probe has answered about the card now selected. That is
     /// not the same as "no sensor": the panel has not asked, and a picker that
     /// warned on a question it never put would be as wrong as one that stayed
     /// quiet on a question it did.
     pub(crate) fn selected_gpu_power_measured(&self) -> Option<bool> {
-        let vendor = profile_vendor(self.gpu_presets[self.gpu_idx].profile);
+        let selected = self
+            .opencl_status
+            .sensor(self.platform_id, self.device_id)?;
         match self.power_measured {
-            Some((probed, measured)) if probed == vendor => Some(measured),
+            Some((probed, measured)) if probed == selected => Some(measured),
             _ => None,
         }
     }

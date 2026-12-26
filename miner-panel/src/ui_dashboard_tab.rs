@@ -89,17 +89,11 @@ fn temperature_gauge(temp_c: f32, max_temp_c: u32) -> (f32, String, bool) {
     )
 }
 
-/// Whether the Hardware card must say, in words, that no sensor answered.
-///
-/// True exactly when the ring stopped being a thermometer while a worker was
-/// still reporting: a live snapshot from a GPU miner that carries no
-/// temperature is the machine telling us it has no sensor, and that is the case
-/// the ring hides by quietly switching to work-group load.
-///
-/// Not said when the worker is HACD, which mines on the CPU and was never going
-/// to fill a GPU thermometer, and not said when the snapshot is stale, because
-/// then nothing at all is being reported and an absent temperature says nothing
-/// about a sensor.
+fn thermal_guard_live(max_temp_c: u32, measured_temp: Option<f32>) -> bool {
+    max_temp_c > 0 && measured_temp.is_some()
+}
+
+/// A fresh GPU snapshot without temperature is different from a stale worker.
 fn say_no_sensor_answered(is_hacd: bool, live: bool, measured_temp: Option<f32>) -> bool {
     !is_hacd && live && measured_temp.is_none()
 }
@@ -772,28 +766,8 @@ impl MinerApp {
         });
         ui.add_space(10.0);
 
-        // The ring, and the limits beside it.
-        //
-        // It is a thermometer whenever there is a temperature to put in it. The
-        // sensor belongs to the worker, and the worker's snapshot now carries
-        // what it read; an absent reading means no sensor answered, and then
-        // the ring shows the work-group load the same snapshot reports instead.
-        // Neither is ever drawn as a zero, and the empty ring on a machine with
-        // no sensor says "not measured" rather than "0 degrees".
-        //
-        // A changed caption is not enough on its own, though: the ring keeps
-        // its shape and its scale while the quantity inside it silently becomes
-        // a work-group percentage, which an operator can read as a temperature
-        // for hours. So whenever the instrument changes, the card says in words
-        // that no sensor answered.
-        //
-        // Everything the ring can show comes out of one snapshot, and a snapshot
-        // stops arriving long before a worker is declared gone: a thermal pause
-        // returns from the mining item without writing any stats, and so does a
-        // worker that hung. So the snapshot is aged first, and a stale one draws
-        // the same empty ring an absent reading does. A frozen number under a
-        // live-looking gauge is the failure this guards against, and on the
-        // thermal path it would freeze at exactly the moment the reading matters.
+        // Keep GPU temperature in a fixed position, even if a thermal pause
+        // stops new readings. Work groups are reported separately below.
         let now_ms = crate::stats_poll::now_unix_ms();
         let live = crate::stats_poll::snapshot_is_live(s, now_ms);
         let measured_temp = if cpu_only {
@@ -820,16 +794,8 @@ impl MinerApp {
             } else {
                 (None, t.dash_no_data.to_string(), d.gauge_threads, false)
             }
-        } else if live && s.effective_work_groups > 0 && s.configured_work_groups > 0 {
-            let f = s.effective_work_groups as f32 / s.configured_work_groups as f32;
-            (
-                Some(f),
-                format!("{:.0}%", f.min(1.0) * 100.0),
-                d.gauge_load,
-                false,
-            )
         } else {
-            (None, t.dash_no_data.to_string(), d.gauge_load, false)
+            (None, t.dash_no_data.to_string(), d.gauge_temp, false)
         };
         // A cap that a stale snapshot reported may have been lifted an hour ago,
         // so only a current one turns the ring red. And a clamp is a SHORTFALL
@@ -863,12 +829,21 @@ impl MinerApp {
             });
         });
 
-        if say_no_sensor_answered(cpu_only, live, measured_temp) {
+        let no_sensor = say_no_sensor_answered(cpu_only, live, measured_temp);
+        if no_sensor || (!cpu_only && !live && s.updated_unix_ms != 0) {
             ui.add_space(6.0);
             ui.label(
-                egui::RichText::new(d.temp_no_sensor)
-                    .size(11.0)
-                    .color(colors::TEXT_DIM),
+                egui::RichText::new(if no_sensor {
+                    d.temp_no_sensor
+                } else {
+                    d.not_measured
+                })
+                .size(11.0)
+                .color(if self.max_temp_c > 0 {
+                    colors::RED
+                } else {
+                    colors::TEXT_DIM
+                }),
             );
         }
 
@@ -893,7 +868,11 @@ impl MinerApp {
             ui.vertical(|ui| {
                 ui.set_width(half);
                 ui.spacing_mut().item_spacing.y = 6.0;
-                dashboard::guard_dot(ui, !cpu_only && self.max_temp_c > 0, d.guard_thermal);
+                dashboard::guard_dot(
+                    ui,
+                    thermal_guard_live(self.max_temp_c, measured_temp),
+                    d.guard_thermal,
+                );
                 dashboard::guard_dot(
                     ui,
                     self.restart_attempts < MAX_RESTART_ATTEMPTS
@@ -996,7 +975,9 @@ impl MinerApp {
         let thermal_clamp = crate::stats_poll::thermal_clamp(s);
         rows.push((
             t.dash_detail_effective_wg.to_string(),
-            if s.configured_work_groups == 0 {
+            if !crate::stats_poll::snapshot_is_live(s, crate::stats_poll::now_unix_ms()) {
+                t.dash_no_data.to_string()
+            } else if s.configured_work_groups == 0 {
                 dashboard::group_thousands(self.work_groups as u64)
             } else if oom_clamp.is_some() || thermal_clamp.is_some() {
                 t.wg_breakdown_display(
@@ -1441,6 +1422,13 @@ mod tests {
         // a failure worth reporting.
         assert!(!say_no_sensor_answered(true, true, None));
         assert!(!say_no_sensor_answered(true, false, None));
+    }
+
+    #[test]
+    fn a_configured_limit_is_not_a_live_guard_without_sensor_data() {
+        assert!(!super::thermal_guard_live(85, None));
+        assert!(!super::thermal_guard_live(0, Some(62.0)));
+        assert!(super::thermal_guard_live(85, Some(62.0)));
     }
 
     #[test]

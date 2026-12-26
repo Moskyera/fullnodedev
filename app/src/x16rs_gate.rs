@@ -907,7 +907,8 @@ pub fn open_device(
     let scan = crate::opencl_diag::scan_opencl();
     let dir = opencl_dir.to_string();
     let devices = device.to_string();
-    let mut resources = crate::opencl_gpu::initialize_opencl(
+    let mut integrity_failed = false;
+    let mut resources = crate::opencl_gpu::initialize_opencl_with_report(
         false,
         &dir,
         &platform,
@@ -917,7 +918,13 @@ pub fn open_device(
         &shape.unit_size,
         Some(&scan),
         true,
+        &mut integrity_failed,
     );
+    if integrity_failed {
+        return Err(format!(
+            "{DETECTED}OpenCL startup comparison failed (platform {platform}, device_ids '{device}')"
+        ));
+    }
     if resources.is_empty() {
         return Err(format!(
             "no usable OpenCL device (platform {platform}, device_ids '{device}', dir '{opencl_dir}')"
@@ -1050,10 +1057,15 @@ impl GateBackend for OclBackend {
     }
 
     fn open(&self, shape: Shape) -> Result<Self::Device, String> {
-        Ok(OclGateDevice {
-            resources: open_device(&self.opencl_dir, self.platform, &self.device, shape)?,
-            shape,
-        })
+        let resources = open_device(&self.opencl_dir, self.platform, &self.device, shape)?;
+        // Startup can shrink the allocation to recover from memory pressure.
+        // Base every subsequent launch check on the buffers actually created.
+        let shape = Shape {
+            work_groups: resources.workgroups,
+            unit_size: resources.allocated_unitsize,
+            ..shape
+        };
+        Ok(OclGateDevice { resources, shape })
     }
 
     fn device_is_bound_to_its_shape(&self) -> bool {

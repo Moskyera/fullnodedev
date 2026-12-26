@@ -183,6 +183,19 @@ pub struct AdlGpuTemp {
     pub temp_c: f32,
 }
 
+pub(crate) fn match_pci(
+    cards: &[AdlGpuTemp],
+    [bus, device, function]: [u32; 3],
+) -> Option<&AdlGpuTemp> {
+    if bus > 255 || device > 31 || function > 7 {
+        return None;
+    }
+    let bdf = (bus as i32, device as i32, function as i32);
+    let mut matched = cards.iter().filter(|card| card.pci == bdf);
+    let first = matched.next()?;
+    matched.next().is_none().then_some(first)
+}
+
 fn plausible_temp(value: c_int) -> Option<f32> {
     // Same window the rest of the thermal code uses. A GPU below zero or above
     // 120 C is a sensor answering with something that is not a temperature.
@@ -424,9 +437,7 @@ pub fn sample(adapter_index: i32) -> Option<AdlSample> {
 
 /// Why there is no ADL temperature, in words an operator can act on.
 ///
-/// Only called on the failure path, and it says what was actually observed
-/// rather than guessing: the driver library missing, or present but with more
-/// than one card answering, which is the case this module refuses to resolve.
+/// Only used after an exact sensor could not be bound.
 pub fn unavailable_reason(gpu_index: u32) -> String {
     if adl().is_none() {
         return "the AMD display driver library (atiadlxx.dll) did not load; \
@@ -437,15 +448,9 @@ pub fn unavailable_reason(gpu_index: u32) -> String {
     match reporting.len() {
         0 => "the AMD display driver library loaded but no card answered with a temperature"
             .to_string(),
-        // Reachable only if the one card stopped answering between binding and
-        // this call, since one card is exactly the case that does bind.
-        1 => format!(
-            "the AMD display driver stopped reporting a temperature for {}",
-            reporting[0].name
-        ),
         _ => format!(
-            "the AMD display driver reports {} cards ({}) and cannot say which one is OpenCL \
-             device {}; set thermal_file, or run one card per worker",
+            "the AMD display driver reports {} cards ({}) without a matching PCI address \
+             for GPU {}. Rescan or configure thermal_file for this card",
             reporting.len(),
             reporting
                 .iter()
@@ -460,6 +465,21 @@ pub fn unavailable_reason(gpu_index: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn use_physical_card_even_when_the_ordinal_or_number_of_readings_changes() {
+        let card = |adapter_index, bus| AdlGpuTemp {
+            adapter_index,
+            pci: (bus, 0, 0),
+            name: "Radeon".into(),
+            temp_c: 49.0,
+        };
+        let cards = [card(0, 124), card(7, 3)];
+        assert_eq!(match_pci(&cards, [3, 0, 0]).unwrap().adapter_index, 7);
+        assert!(match_pci(&cards[..1], [3, 0, 0]).is_none());
+        assert!(match_pci(&cards, [3, 0, 1]).is_none());
+        assert!(match_pci(&[card(0, 3), card(7, 3)], [3, 0, 0]).is_none());
+    }
 
     /// Runs on any Windows machine. On one without an AMD driver every call
     /// must come back empty instead of panicking or blocking, because that is

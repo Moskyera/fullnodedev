@@ -50,7 +50,7 @@ if [[ -f "$CFG" ]]; then
       pos = index($0, "="); if (!pos) next
       key = tolower(substr($0,1,pos-1)); sub(/[[:space:]]+$/, "", key)
       value = substr($0,pos+1); sub(/^[[:space:]]+/, "", value)
-      if (section == "[efficiency]" && key ~ /^(max_temp_c|thermal_file|throttle_work_groups)$/)
+      if (section == "[efficiency]" && key ~ /^(max_temp_c|thermal_file|thermal_gpu_index|throttle_work_groups)$/)
         print key " = " value
       if (section == "[gpu]" && key ~ /^(use_opencl|use_cuda|gpu_profile|gpu_slug|platform_id|device_ids|opencl_dir|work_groups|local_size|unit_size)$/)
         gpu[key] = value

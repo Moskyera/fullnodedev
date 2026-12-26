@@ -1690,15 +1690,10 @@ mod device {
     }
 
     #[cfg(windows)]
-    fn adl_adapter() -> Option<i32> {
+    fn adl_adapter(pci_bdf: Option<[u32; 3]>) -> Option<i32> {
+        let bdf = pci_bdf?;
         let reporting = crate::gpu_temp_adl::reporting_gpus();
-        // Exactly one card, for the same reason the thermal monitor insists on
-        // it: ADL's adapter order is not the OpenCL device order, so with two
-        // cards answering there is no honest way to say whose watts these are.
-        match reporting.as_slice() {
-            [gpu] => Some(gpu.adapter_index),
-            _ => None,
-        }
+        Some(crate::gpu_temp_adl::match_pci(&reporting, bdf)?.adapter_index)
     }
 
     impl Sampler {
@@ -1706,13 +1701,14 @@ mod device {
             thermal_file: &str,
             gpu_index: u32,
             vendor: crate::gpu_arch::GpuVendor,
+            pci_bdf: Option<[u32; 3]>,
         ) -> Sampler {
             let readings: Arc<Mutex<Vec<Reading>>> = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(AtomicBool::new(false));
 
             #[cfg(windows)]
-            if thermal_file.trim().is_empty() {
-                if let Some(adapter) = adl_adapter() {
+            if vendor == crate::gpu_arch::GpuVendor::Amd && thermal_file.trim().is_empty() {
+                if let Some(adapter) = adl_adapter(pci_bdf) {
                     let sink = Arc::clone(&readings);
                     let flag = Arc::clone(&stop);
                     let handle = std::thread::spawn(move || {
@@ -1750,7 +1746,8 @@ mod device {
 
             // Everything else: the same backend the running miner publishes from,
             // sampled once a second because each read costs a process spawn.
-            match crate::efficiency::detect_gpu_temp_sensor(thermal_file, gpu_index, vendor) {
+            match crate::efficiency::detect_device_sensor(thermal_file, gpu_index, vendor, pci_bdf)
+            {
                 Some((backend, _)) => {
                     // One combined read, so the three capabilities are decided
                     // by what the card actually answered rather than by three
@@ -2190,6 +2187,7 @@ mod device {
         pub estimated_watts: f64,
         pub thermal_file: String,
         pub gpu_index: u32,
+        pub pci_bdf: Option<[u32; 3]>,
         pub oracle_threads: usize,
         pub headers: u32,
         pub proof_thresholds: u32,
@@ -2573,7 +2571,22 @@ mod device {
             backend.describe()
         );
 
-        let sampler = Sampler::start(&request.thermal_file, request.gpu_index, request.vendor);
+        if let Some(limit) = request.max_temp_c {
+            let temp = crate::efficiency::read_thermal_for_device(
+                &request.thermal_file, request.gpu_index, request.vendor, request.pci_bdf,
+            ).ok_or("no matching temperature sensor for this GPU. Check the selected device and driver. Config unchanged")?;
+            if temp >= limit {
+                return Err(format!(
+                    "GPU at {temp:.1} C reached the {limit:.0} C limit before tuning. Config unchanged"
+                ));
+            }
+        }
+        let sampler = Sampler::start(
+            &request.thermal_file,
+            request.gpu_index,
+            request.vendor,
+            request.pci_bdf,
+        );
         let watts_source = if sampler.measures_power {
             WattsSource::Measured
         } else {
@@ -2625,10 +2638,8 @@ mod device {
             return Err(format!(
                 "[efficiency] max_temp_c is {limit_c:.0} C but nothing on this machine reports \
                  this GPU's temperature ({}), so the ceiling cannot be enforced and a tune would \
-                 be free to pick the hottest shape on the card. Either set max_temp_c = 0 to say \
-                 you are not asking for one, or install a sensor this build can read: rocm-smi or \
-                 amd-smi for AMD, nvidia-smi for NVIDIA, or point [efficiency] thermal_file at a \
-                 hwmon temperature file. Config unchanged",
+                 be free to pick the hottest shape on the card. Check the driver and sensor for \
+                 the selected GPU or set thermal_file to a verified sensor. Config unchanged",
                 sampler.source
             ));
         }

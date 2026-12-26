@@ -867,6 +867,7 @@ fn valid_gpu_temp(value: f32) -> Option<f32> {
     }
 }
 
+#[cfg(any(not(windows), test))]
 fn numeric_values(text: &str) -> impl Iterator<Item = f32> + '_ {
     text.split(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
         .filter(|token| !token.is_empty())
@@ -874,6 +875,7 @@ fn numeric_values(text: &str) -> impl Iterator<Item = f32> + '_ {
         .filter_map(valid_gpu_temp)
 }
 
+#[cfg(any(not(windows), test))]
 fn parse_gpu_temperature_output(text: &str) -> Option<f32> {
     let lines: Vec<&str> = text
         .lines()
@@ -1010,6 +1012,7 @@ const SENSOR_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug)]
 enum GpuTempParser {
+    #[cfg(any(not(windows), test))]
     Labelled,
     Scalar,
 }
@@ -1140,6 +1143,21 @@ impl GpuTempSensorBackend {
             GpuTempSensorSource::File(path) => fs::read_to_string(path)
                 .ok()
                 .and_then(|raw| raw.trim().parse::<f32>().ok())
+                // Linux hwmon tempN_input reports millidegrees. Do not
+                // reinterpret arbitrary high readings from other files.
+                .map(|value| {
+                    let hwmon = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .and_then(|s| s.strip_prefix("temp"))
+                        .and_then(|s| s.strip_suffix("_input"))
+                        .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()));
+                    if hwmon && value >= 1000.0 {
+                        value / 1000.0
+                    } else {
+                        value
+                    }
+                })
                 .and_then(valid_gpu_temp),
             GpuTempSensorSource::Command {
                 program,
@@ -1150,6 +1168,7 @@ impl GpuTempSensorBackend {
                 let output = command_stdout_with_timeout(program, args, SENSOR_COMMAND_TIMEOUT)?;
                 let text = String::from_utf8_lossy(&output);
                 match parser {
+                    #[cfg(any(not(windows), test))]
                     GpuTempParser::Labelled => parse_gpu_temperature_output(&text),
                     GpuTempParser::Scalar => {
                         text.trim().parse::<f32>().ok().and_then(valid_gpu_temp)
@@ -1317,6 +1336,7 @@ impl GpuTempSensorBackend {
     }
 }
 
+#[cfg(not(windows))]
 fn detect_first_sensor(
     candidates: Vec<GpuTempSensorBackend>,
 ) -> Option<(GpuTempSensorBackend, f32)> {
@@ -1328,6 +1348,7 @@ fn detect_first_sensor(
     None
 }
 
+#[cfg(any(not(windows), test))]
 fn amd_sensor_candidates(gpu_index: u32) -> Vec<GpuTempSensorBackend> {
     let idx = gpu_index.to_string();
     vec![
@@ -1436,24 +1457,18 @@ fn nvidia_sensor(gpu_index: u32) -> GpuTempSensorBackend {
     )
 }
 
-/// The AMD driver's own sensor, on Windows, where no `*-smi` tool exists.
-///
-/// Bound only when exactly one card answers. ADL numbers its adapters in its own
-/// order, which is not the OpenCL device order (measured: on a machine with an
-/// integrated Radeon and an RX 9070 XT, ADL adapter 0 is the integrated one
-/// while OpenCL device 0 is the 9070 XT), so with several cards answering there
-/// is no honest way to say which reading belongs to `gpu_index`, and a
-/// neighbouring card's temperature is a wrong number rather than a missing one.
-/// The card that is bound is named in the sensor label so the operator can see
-/// which one the gauge is showing.
+/// ADL and OpenCL can number the same cards differently. Only a physical
+/// address match identifies a card, even when just one has a reading.
 #[cfg(windows)]
-fn amd_driver_sensor(_gpu_index: u32) -> Option<(GpuTempSensorBackend, f32)> {
+fn amd_driver_sensor(pci_bdf: Option<[u32; 3]>) -> Option<(GpuTempSensorBackend, f32)> {
+    let [bus, device, function] = pci_bdf?;
     let reporting = crate::gpu_temp_adl::reporting_gpus();
-    let [gpu] = reporting.as_slice() else {
-        return None;
-    };
+    let gpu = crate::gpu_temp_adl::match_pci(&reporting, [bus, device, function])?;
     let sensor = GpuTempSensorBackend {
-        label: format!("AMD driver (ADL) {}", gpu.name),
+        label: format!(
+            "AMD driver (ADL) {} PCI {bus:02x}:{device:02x}.{function}",
+            gpu.name
+        ),
         source: GpuTempSensorSource::AmdDriver {
             adapter_index: gpu.adapter_index,
         },
@@ -1461,11 +1476,41 @@ fn amd_driver_sensor(_gpu_index: u32) -> Option<(GpuTempSensorBackend, f32)> {
     Some((sensor, gpu.temp_c))
 }
 
+pub fn probe_device_sensor(
+    thermal_file: &str,
+    sensor_index: u32,
+    vendor: crate::gpu_arch::GpuVendor,
+    pci_bdf: Option<[u32; 3]>,
+) -> Option<(f32, bool)> {
+    let (backend, temp) = detect_device_sensor(thermal_file, sensor_index, vendor, pci_bdf)?;
+    Some((temp, backend.read_board_power_w().is_some()))
+}
+
+pub fn read_thermal_for_device(
+    thermal_file: &str,
+    sensor_index: u32,
+    vendor: crate::gpu_arch::GpuVendor,
+    pci_bdf: Option<[u32; 3]>,
+) -> Option<f32> {
+    detect_device_sensor(thermal_file, sensor_index, vendor, pci_bdf).map(|(_, temp)| temp)
+}
+
 pub(crate) fn detect_gpu_temp_sensor(
     thermal_file: &str,
     gpu_index: u32,
     vendor: crate::gpu_arch::GpuVendor,
 ) -> Option<(GpuTempSensorBackend, f32)> {
+    detect_device_sensor(thermal_file, gpu_index, vendor, None)
+}
+
+pub(crate) fn detect_device_sensor(
+    thermal_file: &str,
+    gpu_index: u32,
+    vendor: crate::gpu_arch::GpuVendor,
+    pci_bdf: Option<[u32; 3]>,
+) -> Option<(GpuTempSensorBackend, f32)> {
+    #[cfg(not(windows))]
+    let _ = pci_bdf;
     if !thermal_file.trim().is_empty() {
         let sensor = GpuTempSensorBackend {
             label: format!("thermal file {}", thermal_file.trim()),
@@ -1475,13 +1520,9 @@ pub(crate) fn detect_gpu_temp_sensor(
     }
 
     match vendor {
-        // The driver library is tried first on Windows: it is the only source
-        // that exists there, it answers in under a millisecond, and each
-        // `*-smi` candidate behind it costs a process spawn and up to two
-        // seconds of timeout before failing.
+        // A missing Windows ADL match cannot authorize another adapter.
         #[cfg(windows)]
-        crate::gpu_arch::GpuVendor::Amd => amd_driver_sensor(gpu_index)
-            .or_else(|| detect_first_sensor(amd_sensor_candidates(gpu_index))),
+        crate::gpu_arch::GpuVendor::Amd => amd_driver_sensor(pci_bdf),
         #[cfg(not(windows))]
         crate::gpu_arch::GpuVendor::Amd => detect_first_sensor(amd_sensor_candidates(gpu_index)),
         crate::gpu_arch::GpuVendor::Nvidia => {
@@ -1846,6 +1887,21 @@ mod tests {
             }
         }"#;
         assert_eq!(parse_gpu_temperature_output(output), Some(66.0));
+    }
+
+    #[test]
+    fn hwmon_millidegrees_are_limited_to_standard_input_files() {
+        let dir = std::env::temp_dir().join(format!("hac-hwmon-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let vendor = crate::gpu_arch::GpuVendor::Amd;
+        for (name, expected) in [("temp2_input", Some(66.5)), ("operator.txt", None)] {
+            let path = dir.join(name);
+            fs::write(&path, "66500\n").unwrap();
+            let reading = read_thermal_for_device(path.to_str().unwrap(), 4, vendor, None);
+            fs::remove_file(&path).unwrap();
+            assert_eq!(reading, expected);
+        }
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

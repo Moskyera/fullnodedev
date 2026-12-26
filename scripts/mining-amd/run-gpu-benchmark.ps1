@@ -16,7 +16,7 @@ function New-BenchmarkIni([string]$Source) {
         if ($section -eq 'gpu' -and $key -in @('use_opencl','use_cuda','gpu_profile','gpu_slug',
                 'platform_id','device_ids','opencl_dir','work_groups','local_size','unit_size')) {
             $gpu[$key] = $value
-        } elseif ($section -eq 'efficiency' -and $key -in @('max_temp_c','thermal_file','throttle_work_groups')) {
+        } elseif ($section -eq 'efficiency' -and $key -in @('max_temp_c','thermal_file','thermal_gpu_index','throttle_work_groups')) {
             $safety[$key] = $value
         }
     }

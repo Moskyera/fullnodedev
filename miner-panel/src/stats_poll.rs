@@ -63,9 +63,11 @@ pub fn live_gpu_temp_c(stats: &MiningStatsSnapshot, now_ms: u64) -> Option<f32> 
     if !snapshot_is_live(stats, now_ms) {
         return None;
     }
-    stats
-        .gpu_temp_c
-        .filter(|c| c.is_finite() && *c > 0.0 && *c < 120.0)
+    stats.gpu_temp_c.filter(|&c| valid_gpu_temp(c))
+}
+
+pub fn valid_gpu_temp(c: f32) -> bool {
+    c.is_finite() && c > 0.0 && c < 120.0
 }
 
 /// The GPU board power the panel is allowed to call a measurement, in watts.

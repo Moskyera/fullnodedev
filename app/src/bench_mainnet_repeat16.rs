@@ -123,6 +123,7 @@ fn measure_repeat16(
     localsize: u32,
     unitsize: u32,
     seconds: u64,
+    mut check_temperature: impl FnMut(bool) -> Result<(), String>,
 ) -> Result<RepeatBenchReport, String> {
     use field::Serialize;
     use protocol::block::BlockIntro;
@@ -146,7 +147,8 @@ fn measure_repeat16(
     }
     let batch = batch_u64 as u32;
 
-    let run_batch = |nonce_start: u32| -> Result<f64, String> {
+    let mut run_batch = |nonce_start: u32| -> Result<f64, String> {
+        check_temperature(false)?;
         let started = Instant::now();
         let (result_nonce, result_hash) = crate::opencl_gpu::block::do_group_block_mining_opencl(
             opencl,
@@ -198,6 +200,7 @@ fn measure_repeat16(
         nonce = nonce.wrapping_add(batch);
     }
     let wall_seconds = wall_start.elapsed().as_secs_f64();
+    check_temperature(true)?;
 
     if measured_batches < MIN_VALID_SAMPLES {
         return Err(format!(
@@ -226,30 +229,21 @@ fn measure_repeat16(
 
 /// Initialize a single OpenCL device and report full 16-round hashes.
 #[cfg(feature = "ocl")]
-#[allow(clippy::too_many_arguments)]
-pub fn run_repeat16(
-    opencldir: &String,
-    platformid: &u32,
-    deviceids: &String,
-    workgroups: &u32,
-    localsize: &u32,
-    unitsize: &u32,
-    seconds: u64,
-) {
+fn run_repeat16(cnf: &crate::poworker::PoWorkConf, seconds: u64) {
     wlogln!("[repeat16] Mainnet-representative benchmark (x16rs repeat=16).");
     wlogln!(
         "[repeat16] Every measured batch is CPU-verified with x16rs::block_hash before it counts."
     );
 
     let scan = crate::opencl_diag::scan_opencl();
-    let init_unitsize = (*unitsize).max(1);
+    let init_unitsize = cnf.unitsize.max(1);
     let resources = crate::opencl_gpu::initialize_opencl(
         false,
-        opencldir,
-        platformid,
-        deviceids,
-        workgroups,
-        localsize,
+        &cnf.opencldir,
+        &cnf.platformid,
+        &cnf.deviceids,
+        &cnf.workgroups,
+        &cnf.localsize,
         &init_unitsize,
         Some(&scan),
         false,
@@ -268,7 +262,47 @@ pub fn run_repeat16(
     let opencl = &resources[0];
 
     let seconds = seconds.max(15);
-    let r16 = measure_repeat16(opencl, *workgroups, *localsize, *unitsize, seconds);
+    let groups = opencl.workgroups.min(cnf.workgroups);
+    let eff = &cnf.efficiency;
+    let pci = scan.pci_bdf(opencl.platform_index, opencl.device_index);
+    let thermal = crate::efficiency::detect_device_sensor(
+        &eff.thermal_file,
+        eff.thermal_gpu_index,
+        opencl.vendor,
+        pci,
+    );
+    let limit = eff.max_temp_c;
+    if let Some((source, initial)) = &thermal {
+        wlogln!("[repeat16] {} initial {:.1} C", source.label(), initial);
+        if limit > 0 && *initial >= limit as f32 {
+            wlogerr!("[repeat16] REJECTED: temperature already at or above {limit} C.");
+            return;
+        }
+    } else if limit > 0 {
+        wlogerr!("[repeat16] REJECTED: no matching sensor for configured temperature limit.");
+        return;
+    }
+    let mut last = Instant::now();
+    let guard = |force: bool| -> Result<(), String> {
+        if limit == 0 || (!force && last.elapsed() < Duration::from_secs(1)) {
+            return Ok(());
+        }
+        let temp = thermal
+            .as_ref()
+            .and_then(|(source, _)| source.read_c())
+            .ok_or("lost selected GPU temperature sensor")?;
+        if temp >= limit as f32 {
+            return Err(format!("GPU at {temp:.1} C reached the {limit} C limit"));
+        }
+        last = Instant::now();
+        Ok(())
+    };
+    wlogln!(
+        "[repeat16] work_groups={groups}, local_size={}, unit_size={}",
+        cnf.localsize,
+        cnf.unitsize
+    );
+    let r16 = measure_repeat16(opencl, groups, cnf.localsize, cnf.unitsize, seconds, guard);
     wlogln!("\n================ REPEAT-16 (MAINNET) ================");
     match &r16 {
         Ok(rep) => wlogln!("{}", rep.render()),
@@ -279,14 +313,7 @@ pub fn run_repeat16(
 
 /// When explicitly requested, exit after benchmarking, even on invalid input.
 #[cfg(feature = "ocl")]
-pub fn run_from_env(
-    opencldir: &String,
-    platformid: &u32,
-    deviceids: &String,
-    workgroups: &u32,
-    localsize: &u32,
-    unitsize: &u32,
-) -> bool {
+pub fn run_from_env(cnf: &crate::poworker::PoWorkConf) -> bool {
     let Some(raw) = std::env::var_os("HACASH_REPEAT16_BENCH_SECONDS") else {
         return false;
     };
@@ -295,21 +322,12 @@ pub fn run_from_env(
         wlogerr!("[repeat16] Set a duration of 1 to 86400 seconds. Mining was not started.");
         return true;
     }
-    run_repeat16(
-        opencldir, platformid, deviceids, workgroups, localsize, unitsize, secs,
-    );
+    run_repeat16(cnf, secs);
     true
 }
 
 #[cfg(not(feature = "ocl"))]
-pub fn run_from_env(
-    _opencldir: &String,
-    _platformid: &u32,
-    _deviceids: &String,
-    _workgroups: &u32,
-    _localsize: &u32,
-    _unitsize: &u32,
-) -> bool {
+pub fn run_from_env(_cnf: &crate::poworker::PoWorkConf) -> bool {
     if std::env::var_os("HACASH_REPEAT16_BENCH_SECONDS").is_some() {
         wlogerr!("[repeat16] Requires an OpenCL worker. Mining was not started.");
         return true;
