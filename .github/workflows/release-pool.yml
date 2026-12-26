@@ -24,6 +24,7 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   RELEASE_REF_NAME: ${{ github.ref_name }}
+  HBIT_NODE_COMMIT: a22f7622971c9f514d2798e6738b2d88303725c4
 
 jobs:
   build:
@@ -34,6 +35,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Checkout official Hacash 1.4.1 (DB1)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: hacash/fullnode
+          ref: ${{ env.HBIT_NODE_COMMIT }}
+          path: _hbit_official_db1
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch
@@ -54,16 +65,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libssl-dev libudev-dev
 
-      - name: Build the pool and the node it needs
+      - name: Build the pool
+        run: cargo build --locked --release -p hbit-pool
+
+      - name: Build the official full node in isolation
         run: |
-          cargo build --locked --release -p hbit-pool
-          # The full node ships WITH the pool. The pool gets its templates from a
-          # node and submits blocks to one, so an archive without it installs
-          # something that cannot start.
-          cargo build --locked --release --bin hacash
+          set -euo pipefail
+          test "$(git -C _hbit_official_db1 rev-parse HEAD)" = "$HBIT_NODE_COMMIT"
+          mkdir "$RUNNER_TEMP/hbit-official"
+          git -C _hbit_official_db1 archive HEAD | tar -xf - -C "$RUNNER_TEMP/hbit-official"
+          cd "$RUNNER_TEMP/hbit-official"
+          grep -Fx 'pub const HACASH_NODE_VERSION: &str = "1.4.1";' app/src/version.rs
+          grep -Fx 'pub const DB_VERSION: u32 = 1;' app/src/version.rs
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/hbit-db1-target"
+          cargo build --locked -p app --release --bin fullnode
 
       - name: Test the pool
         run: |
+          python3 -B -m unittest discover -s hbit-pool/tests -p 'test_hbit_db1.py'
           cargo test --locked -p hbit-pool
           cargo test --locked -p basis --lib
           cargo test --locked -p sys
@@ -92,11 +111,13 @@ jobs:
           pooldir="dist/hbit-pool-linux-x86_64"
           rm -rf "$pooldir" && mkdir -p "$pooldir/systemd"
           cp target/release/hbit-pool-server target/release/hbit-pool-payout "$pooldir/"
-          cp target/release/hacash "$pooldir/"
-          cp deploy/node/hacash.config.ini "$pooldir/hacash.config.ini.example"
-          cp deploy/systemd/hacash-node.service deploy/systemd/hbit-pool.service "$pooldir/systemd/"
-          cp deploy/hbit-wait-for-node.sh "$pooldir/"
-          cp deploy/README.md "$pooldir/DEPLOY.md"
+          cp "$RUNNER_TEMP/hbit-db1-target/release/fullnode" "$pooldir/hacash"
+          printf '%s\n' "$HBIT_NODE_COMMIT" > "$pooldir/NODE-SOURCE-COMMIT.txt"
+          cp hbit-pool/official-node/hacash.config.ini.example "$pooldir/"
+          cp hbit-pool/official-node/hacash-node.service deploy/systemd/hbit-pool.service "$pooldir/systemd/"
+          cp scripts/hbit-db1-wait.sh "$pooldir/hbit-wait-for-node.sh"
+          cp scripts/hbit-db1-start.sh "$pooldir/START-NODE.sh"
+          cp scripts/hbit-db1.py hbit-pool/official-node/DEPLOY.md "$pooldir/"
           cp docs/POOL-OPERATOR.md docs/POOL-README.md "$pooldir/"
           cp docs/COMMUNITY-POOL-DESIGN.md docs/PUBLIC-POOL.md hbit-pool/hbit-pool.example.ini "$pooldir/"
           git rev-parse HEAD > "$pooldir/SOURCE-COMMIT.txt"
@@ -106,7 +127,7 @@ jobs:
           cp -r docs/hbit-v2 "$pooldir/hbit-v2"
           cp scripts/hbit-vps-setup.sh "$pooldir/SETUP-POOL.sh"
           chmod u+x "$pooldir"/hbit-pool-server "$pooldir"/hbit-pool-payout \
-            "$pooldir"/hacash "$pooldir"/hbit-wait-for-node.sh "$pooldir"/SETUP-POOL.sh
+            "$pooldir"/hacash "$pooldir"/hbit-wait-for-node.sh "$pooldir"/SETUP-POOL.sh "$pooldir"/START-NODE.sh
           printf '%s' "$version" > "$pooldir/VERSION.txt"
 
           name="hbit-pool-linux-x86_64-$version.tar.gz"
@@ -119,11 +140,14 @@ jobs:
           # Every claim the operator docs make about this archive, checked here
           # rather than discovered on somebody's VPS.
           d=dist/hbit-pool-linux-x86_64
-          for f in hbit-pool-server hbit-pool-payout hacash hbit-wait-for-node.sh SETUP-POOL.sh; do
+          for f in hbit-pool-server hbit-pool-payout hacash hbit-wait-for-node.sh SETUP-POOL.sh START-NODE.sh; do
             test -x "$d/$f" || { echo "missing or not executable: $f"; exit 1; }
           done
+          for script in "$d"/*.sh; do bash -n "$script"; done
+          cmp "$RUNNER_TEMP/hbit-db1-target/release/fullnode" "$d/hacash"
+          test "$(cat "$d/NODE-SOURCE-COMMIT.txt")" = "$HBIT_NODE_COMMIT"
           for f in hacash.config.ini.example DEPLOY.md POOL-OPERATOR.md POOL-README.md \
-                   hbit-pool.example.ini SOURCE-COMMIT.txt VERSION.txt \
+                   hbit-pool.example.ini hbit-db1.py SOURCE-COMMIT.txt VERSION.txt \
                    hbit-v2/MAINNET-SAFETY.md \
                    systemd/hacash-node.service systemd/hbit-pool.service; do
             test -f "$d/$f" || { echo "missing: $f"; exit 1; }
@@ -175,6 +199,7 @@ jobs:
           test "$(sha256sum "$archive")" = "$(cat "$archive.sha256")"
           test "$(tar -xOzf "$archive" hbit-pool-linux-x86_64/VERSION.txt)" = "$RELEASE_REF_NAME"
           test "$(tar -xOzf "$archive" hbit-pool-linux-x86_64/SOURCE-COMMIT.txt)" = "$GITHUB_SHA"
+          test "$(tar -xOzf "$archive" hbit-pool-linux-x86_64/NODE-SOURCE-COMMIT.txt)" = "$HBIT_NODE_COMMIT"
 
       # Runs BEFORE the release is created: a package that cannot be attested
       # must never reach an operator. The .sha256 beside the archive only detects
@@ -214,11 +239,11 @@ jobs:
             [miner releases](https://github.com/${{ github.repository }}/releases?q=v&expanded=true)
             instead.
 
-            Upgrade both programs together and preserve the wallet, ledger and
-            settlement lock. Version 0.2.4 records an emergency accounting halt
-            in the lock before submitting a block whose checkpoint failed. If
-            neither record can be saved, the block is withheld. Review the
-            recovery procedure in `POOL-OPERATOR.md` before restarting.
+            Version 0.2.5 bundles the [official Hacash 1.4.1 node](https://github.com/hacash/fullnode/tree/${{ env.HBIT_NODE_COMMIT }}).
+            Use a fresh DB1 chain directory. Never point it at DB8 data. Upgrade
+            both HBIT programs together and preserve the existing wallet, ledger,
+            passphrase and settlement lock. Follow `POOL-OPERATOR.md` if either
+            program has reported an accounting halt.
 
             ### Install
 
@@ -232,14 +257,14 @@ jobs:
             sha256sum --check "$archive.sha256"
             tar xzf "$archive"
             cd hbit-pool-linux-x86_64
-            ./SETUP-POOL.sh
+            cat DEPLOY.md
             ```
 
-            `SETUP-POOL.sh` checks what it can before you start: that the node
-            config exists and its `reward` is yours, that the node API is on
-            loopback or has a token, and that nothing in the archive is going to
-            pay a stranger. Read `DEPLOY.md` for the systemd and Docker paths and
-            `POOL-OPERATOR.md` for the runbook.
+            Configure your own public reward address and protect the pool
+            passphrase as described in `DEPLOY.md`. Run `./SETUP-POOL.sh` to
+            check the configuration. Use `./START-NODE.sh` for synchronous
+            DB1 writes (`HACASH_DB_SYNC=1`). The API must stay on loopback.
+            Check the tip independently before accepting miners.
 
             ### Check the download before you run it
 
@@ -258,8 +283,6 @@ jobs:
 
             ### What is NOT proven
 
-            The pool has run against a live mainnet node and accepted real
-            shares. It has never found a block on mainnet, so block discovery
-            through hold-back, maturity and payout has not executed against the
-            real chain. `hbit-v2/` in the archive states what is and is not
-            implemented, in the same words.
+            The DB1 package has no verified end-to-end mainnet block discovery,
+            maturity or payout. Test privately before accepting outside miners.
+            Read `hbit-v2/MAINNET-SAFETY.md` in the archive.

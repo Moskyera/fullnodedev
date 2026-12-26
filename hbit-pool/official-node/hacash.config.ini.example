@@ -1,0 +1,31 @@
+; Official Hacash fullnode 1.4.1 (DB1) for the HBIT Linux package.
+; Keep a fresh, separate data directory. Do not copy DB8 files or settings.
+[engine]
+data_dir = ./hbit-mainnet-db1
+fast_sync = false
+
+[p2p]
+listen_ip = 0.0.0.0
+listen_port = 3337
+boot_nodes = 182.92.163.225:3337,54.193.49.59:3337,54.219.80.127:3337
+
+[server]
+enable = true
+listen_ip = 127.0.0.1
+listen_port = 8080
+debug_routes = false
+
+[mint]
+chain_id = 0
+diamond_form = true
+
+; Expose pending templates on loopback. This does not start a mining worker.
+; Enter your own public Hacash address. Never put a private key here.
+; HBIT builds its own coinbase paying its separate settlement wallet.
+[miner]
+enable = true
+reward =
+message = HBIT
+
+[diamond_miner]
+enable = false

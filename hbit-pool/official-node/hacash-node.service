@@ -1,0 +1,38 @@
+[Unit]
+Description=HBIT official Hacash mainnet node (DB1)
+Documentation=file:/opt/hbit/docs/DEPLOY.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=hbit
+Group=hbit
+WorkingDirectory=/var/lib/hbit/node-db1
+Environment=HACASH_DB_SYNC=1
+ExecStart=/opt/hbit/bin/START-NODE.sh /etc/hbit/hacash-db1.config.ini
+Restart=on-failure
+RestartSec=15s
+KillSignal=SIGINT
+TimeoutStopSec=180
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/hbit/node-db1
+InaccessiblePaths=/etc/hbit/wallet-passphrase /var/lib/hbit/pool
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+RemoveIPC=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

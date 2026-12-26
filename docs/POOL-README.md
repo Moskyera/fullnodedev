@@ -1,4 +1,4 @@
-HBIT Pool 0.2.4 - Linux x86_64
+HBIT Pool 0.2.5 - Linux x86_64
 By Mosky
 =====================================
 
@@ -125,25 +125,27 @@ back them up together:
 STARTING IT
 -----------
 You need your own Hacash fullnode running and synced first. On Linux, read
-DEPLOY.md, configure the bundled ./hacash node with your own reward address
-and keep its HTTP API local. The example uses port 8080.
+DEPLOY.md and configure the official 1.4.1 node with your own public reward
+address. Always run ./START-NODE.sh to set HACASH_DB_SYNC=1. Use a fresh DB1
+directory, keep the HTTP API on loopback port 8080 and compare the height
+and hash with an independent trusted source before starting the pool.
 
 Windows PowerShell, for operators who built their own binaries from source:
 
   $env:HBIT_WALLET_PASSWORD = "a long passphrase you have written down"
-  .\hbit-pool-server.exe http://127.0.0.1:8080 pool-wallet.key 0.0.0.0:9777 24 mainnet
+  .\hbit-pool-server.exe http://127.0.0.1:8080 pool-wallet.key 127.0.0.1:9777 20 mainnet
 
-Linux, from the same folder:
+Linux, after preparing the passphrase file and checking the node in DEPLOY.md
 
-  export HBIT_WALLET_PASSWORD='a long passphrase you have written down'
-  ./hbit-pool-server http://127.0.0.1:8080 pool-wallet.key 0.0.0.0:9777 24 mainnet
+  export HBIT_WALLET_PASSWORD_FILE="$HOME/.hbit-passphrase"
+  ./hbit-pool-server http://127.0.0.1:8080 pool-wallet.key 127.0.0.1:9777 20 mainnet
 
 Reading that command left to right: the fullnode to use, the wallet file to
 create or open, the address and port to serve miners on, how hard a share is,
 and which chain. Every one of them is explained in hbit-pool.example.ini, which
 is a worksheet, not a config file: no program reads it.
 
-Replace 0.0.0.0:9777 with 127.0.0.1:9777 while you are testing. 0.0.0.0 means
+Keep 127.0.0.1:9777 while you are testing. Binding to 0.0.0.0 means
 any machine that can reach this PC can mine here, which is what a real pool
 wants and is also what puts this program on the network. Do not open a port to
 it until the wallet is encrypted and backed up.

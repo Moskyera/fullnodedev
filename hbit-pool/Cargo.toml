@@ -27,7 +27,7 @@ name = "hbit-pool"
 #
 # 0.2.4 keeps a block accounting halt across restarts in the settlement lock.
 # Always upgrade the server and manual payout tool together.
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 description = "HBIT: the Hacash mining pool this project ships. Share accounting, PPLNS payout splitting and on-chain settlement, plus the feasibility spikes it grew out of."
 

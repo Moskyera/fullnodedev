@@ -7,7 +7,7 @@ that is not yours**, so read the warnings below before you start it. Each one
 changes something an operator can see, and not knowing about it is how people
 lose coins or think the pool is broken.
 
-## Download HBIT 0.2.4 for Linux x86_64
+## Download HBIT 0.2.5 for Linux x86_64
 
 Open the [HBIT pool releases](https://github.com/Moskyera/fullnodedev/releases?q=pool-v)
 and confirm the exact tag is published before downloading. HBIT ships separately
@@ -15,7 +15,7 @@ from the desktop miner. Verify the archive before extracting it in a fresh direc
 
 ```sh
 set -eu
-tag=pool-v0.2.4
+tag=pool-v0.2.5
 archive="hbit-pool-linux-x86_64-$tag.tar.gz"
 base="https://github.com/Moskyera/fullnodedev/releases/download/$tag"
 curl --fail --location --remote-name "$base/$archive"
@@ -26,8 +26,11 @@ tar -xzf "$archive"
 cd hbit-pool-linux-x86_64
 ```
 
-Read `POOL-README.md` and `DEPLOY.md` in the archive. Keep the existing
-wallet, accounting and settlement lock together when upgrading both programs.
+Read `POOL-README.md` and `DEPLOY.md` in the archive. Version 0.2.5 ships
+the official 1.4.1 DB1 node. Start it with `./START-NODE.sh` for synchronous
+writes (`HACASH_DB_SYNC=1`) in a fresh DB1 chain directory. Never reuse
+DB8 data or configuration. Keep the existing wallet, passphrase, accounting
+and settlement lock together when upgrading both HBIT programs.
 From a source checkout they live in the `hbit-pool` crate and are built with
 `cargo build --locked --release -p hbit-pool`.
 
@@ -57,24 +60,24 @@ unattended under a service manager.
 ## 0. The first ten minutes
 
 **Before the first start.** Have your own Hacash fullnode running and synced.
-The pool talks to its API, whose port is the `[server] listen` value in that
+The pool talks to its API, whose port is the `[server] listen_port` value in that
 node's `hacash.config.ini`; the config this package ships uses **8080**, so the
 node URL is normally `http://127.0.0.1:8080`. Set a wallet passphrase in the
 same window you are about to start the pool in (section 1), because the wallet
 is created on the first start and it is encrypted only if a passphrase is set
 then.
 
-**The first start.** Bind to loopback while you look around, so nobody can mine
-here yet:
+**The first start.** In the Linux package, use the protected passphrase file
+and readiness check in `DEPLOY.md` first. Bind to loopback for private testing.
 
 ```powershell
 $env:HBIT_WALLET_PASSWORD = "a long passphrase you have written down"
-.\hbit-pool-server.exe http://127.0.0.1:8080 pool-wallet.key 127.0.0.1:9777 24 mainnet
+.\hbit-pool-server.exe http://127.0.0.1:8080 pool-wallet.key 127.0.0.1:9777 20 mainnet
 ```
 
 ```bash
-export HBIT_WALLET_PASSWORD='a long passphrase you have written down'
-./hbit-pool-server http://127.0.0.1:8080 pool-wallet.key 127.0.0.1:9777 24 mainnet
+export HBIT_WALLET_PASSWORD_FILE="$HOME/.hbit-passphrase"
+./hbit-pool-server http://127.0.0.1:8080 pool-wallet.key 127.0.0.1:9777 20 mainnet
 ```
 
 It refuses to start, with an explanation and a `What to do:` line, if the node
@@ -97,7 +100,7 @@ readback. Check every line of it:
    follows     http://127.0.0.1:8080 (mainnet, at block <height>)
    terms       PPLNS over the last 4096 shares, no pool fee, minimum payout 0.1 HAC
                block income payable 16 blocks after this pool finds it, settles every 5m
-   share       2^24 easier to find than a network block
+   share       2^20 easier to find than a network block
    miners set  connect = <the address and port miners use>
                pool_worker = <that miner's own HAC address>
                loopback only: no other machine can mine here. Bind 0.0.0.0 when you are ready
@@ -148,14 +151,14 @@ Windows PowerShell:
 
 ```powershell
 $env:HBIT_WALLET_PASSWORD = "a long passphrase you have written down"
-.\hbit-pool-server.exe http://127.0.0.1:8080 pool-wallet.key 0.0.0.0:9777 24 mainnet
+.\hbit-pool-server.exe http://127.0.0.1:8080 pool-wallet.key 127.0.0.1:9777 20 mainnet
 ```
 
 Linux:
 
 ```bash
-export HBIT_WALLET_PASSWORD='a long passphrase you have written down'
-./hbit-pool-server http://127.0.0.1:8080 pool-wallet.key 0.0.0.0:9777 24 mainnet
+export HBIT_WALLET_PASSWORD_FILE="$HOME/.hbit-passphrase"
+./hbit-pool-server http://127.0.0.1:8080 pool-wallet.key 127.0.0.1:9777 20 mainnet
 ```
 
 A passphrase shorter than 8 characters, or a `HBIT_WALLET_PASSWORD_FILE` that
@@ -416,7 +419,7 @@ unless you have a reason.
 
 After its own arguments, passphrase and accounting file have passed, the pool
 asks the node for its current block. If nothing answers it refuses, naming the
-URL it tried and where the port comes from (the `[server] listen` value in the
+URL it tried and where the port comes from (the `[server] listen_port` value in the
 node's `hacash.config.ini`, 8080 in the config this package ships). Then it asks
 three more things, and each one is its own refusal:
 
@@ -564,7 +567,7 @@ finding the one you are looking at.
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | `REFUSING to run: another hbit-pool-server or hbit-pool-payout already holds ...` | Both settlers running at once | Stop `hbit-pool-server`, run the tool, restart the server. Do not delete the `.settle.lock` file: it frees nothing |
-| `REFUSING to start: no Hacash fullnode answered at ...` | Node not running, still starting, or wrong URL/port | Start and sync the node; use the `[server] listen` port from its `hacash.config.ini` (8080 here) |
+| `REFUSING to start: no Hacash fullnode answered at ...` | Node still starting, stopped or on the wrong port | Start and sync the node. Use the `[server] listen_port` value from its `hacash.config.ini` (8080 here) |
 | `REFUSING to start: this node is NOT on the chain this pool pays out on` | The node's chain begins at a different genesis than mainnet | Point the pool at a mainnet node, or pass the chain that node really runs as `testnet:<adjust_blocks>:<target_time>` |
 | `REFUSING to start: ... could not read block 1 from the node` | The node would not answer for block 1, so its chain cannot be identified | Let the node get past its first blocks, then start the pool again |
 | `REFUSING to start: the node's tip is block N, stamped M minute(s) ago ...` | The tip is over 3600s old, so this node has probably stopped following the chain | Wait for the node to reach the network tip, then start the pool again |
