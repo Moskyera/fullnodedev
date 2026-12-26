@@ -13,32 +13,8 @@ pub(crate) const STUFF_BUFFER_CAP: usize = 512;
 
 /// How many pool shares one GPU batch can hand back.
 ///
-/// Arithmetic, not a guess, from a measured gfx1201:
-///
-/// A batch covers `work_groups * local_size * unit_size` nonces. Auto-tune on
-/// that card picked 48 * 256 * 96 = 1,179,648 nonces at 98.6 MH/s, so about
-/// 12 ms per batch; the `amd_profit` profile's ceiling of 1536 work groups is
-/// 37.7 M nonces, about 0.38 s per batch. The expected hits per batch is
-/// therefore
-///
-/// ```text
-/// lambda = batch seconds * shares per second
-/// ```
-///
-/// and the second factor is what a pool CHOOSES: it sets `share_bits` so one
-/// worker submits on the order of one share a second (HBIT ships 20, its
-/// 4096-share PPLNS window and its per-height cap all assume that order). At one
-/// share per second that is lambda = 0.012 on the tuned batch and lambda = 0.4 on
-/// the largest one, so 1024 carries three to five orders of magnitude of
-/// headroom. The mean would only REACH 1024 if a pool served this single card
-/// about 2700 shares a second, which is past the pool's own per-height cap and
-/// past what one submit thread doing an HTTP round trip per share could post
-/// anyway. Overflow here is not a tail event, it is a misconfigured pool, and the
-/// host says so out loud.
-///
-/// The cost is 1024 * (4 + 32) bytes = 36 KiB of device memory per GPU, next to
-/// the 1.2 GiB `buffer_global_hashes` already takes at that ceiling, and at most
-/// 1024 CPU re-hashes per batch for the integrity check every entry must pass.
+/// At most 36 KiB of share data is copied per device, and each returned
+/// pair must pass CPU verification. The counter also records overflows.
 pub const SHARE_LIST_CAPACITY: usize = 1024;
 
 pub(crate) fn pinned_host_write_flags() -> MemFlags {
@@ -554,6 +530,54 @@ fn run_gfx1201_groestl_self_test(res: &OpenCLResources) -> std::result::Result<(
     Ok(())
 }
 
+// Exercise the real block kernel, including its share list and best-nonce
+// reduction. A component-only check can miss a broken branch in the chain.
+fn run_repeat16_self_test(res: &OpenCLResources) -> Result<(), String> {
+    use super::block::do_group_block_mining_opencl_shares;
+    use crate::bench_mainnet_repeat16::MAINNET_REPEAT16_HEIGHT as HEIGHT;
+
+    const LOCAL: u32 = 256; // The only supported size, validated in init.rs.
+    const START: u32 = 4000;
+    let unit = res.allocated_unitsize.min(4);
+    let count = LOCAL * unit;
+    if count == 0 || count as usize > SHARE_LIST_CAPACITY || x16rs::block_hash_repeat(HEIGHT) != 16
+    {
+        return Err("unsupported test geometry or round count".into());
+    }
+    let mut intro = [0u8; 89];
+    intro[1..6].copy_from_slice(&HEIGHT.to_be_bytes()[3..]);
+    intro[83..87].copy_from_slice(&0xfffffffeu32.to_be_bytes());
+    let mut out = do_group_block_mining_opencl_shares(
+        res,
+        HEIGHT,
+        intro.to_vec(),
+        START,
+        1,
+        LOCAL,
+        unit,
+        Some(&[0xff; 32]),
+    )
+    .map_err(|e| e.display())?;
+    if out.share_hits != u64::from(count) || out.shares.len() != count as usize {
+        return Err(format!(
+            "expected {count} test results, received {} of {}",
+            out.shares.len(),
+            out.share_hits
+        ));
+    }
+    out.shares.sort_unstable_by_key(|pair| pair.0);
+    for (nonce, (returned, hash)) in (START..START + count).zip(&out.shares) {
+        intro[79..83].copy_from_slice(&nonce.to_be_bytes());
+        if *returned != nonce || *hash != x16rs::block_hash(HEIGHT, &intro) {
+            return Err(format!("CPU/GPU disagreement at test nonce {nonce}"));
+        }
+    }
+    if out.shares.iter().min_by_key(|pair| pair.1) != Some(&out.best) {
+        return Err("incorrect best nonce or hash".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn build_opencl_resources(
     program: &Program,
     queue: &Queue,
@@ -663,6 +687,11 @@ pub(crate) fn build_opencl_resources(
     if arch_slug == "gfx1201" && !diamond {
         run_gfx1201_groestl_self_test(&resources)?;
         wlogln!("[OpenCL] gfx1201 Groestl integrity self-test passed");
+    }
+    if !diamond {
+        run_repeat16_self_test(&resources)
+            .map_err(|e| format!("X16RS repeat=16 integrity self-test failed: {e}"))?;
+        wlogln!("[OpenCL] X16RS repeat=16 CPU/GPU integrity self-test passed");
     }
     Ok(resources)
 }

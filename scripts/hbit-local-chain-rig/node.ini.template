@@ -28,13 +28,11 @@
 ;   cargo run --release -p hbit-pool --example testnet_rig_plan -- <MH/s>
 ; prints the trade-off table. Higher target time = reaches 34 bits sooner (the
 ; chain is further from equilibrium so it climbs harder) but slower blocks once
-; it gets there. 455 is the balance point for ~300 MH/s.
+; it gets there. 455 is the default for this isolated fixture.
 ;
-; USE YOUR repeat=1 HASHRATE. x16rs repeats height/50000 + 1 times (capped at
-; 16), so a private chain below height 50000 runs at repeat=1. On the box this
-; was measured on that is 294.47 MH/s, against 26.07 MH/s at mainnet's
-; repeat=16 - a factor of 11. Using the mainnet figure would put the target
-; time out by more than 3 bits.
+; Early private blocks use fewer rounds than today's mainnet. Their speeds
+; cannot be used for a mainnet estimate. Use the 16-round HAC benchmark
+; separately and keep the result out of this private-chain planner.
 ;
 ; WHY NOT JUST MINE A NORMAL TESTNET UP
 ; -------------------------------------

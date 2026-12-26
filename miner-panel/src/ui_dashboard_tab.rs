@@ -182,13 +182,13 @@ impl MinerApp {
             let mut live = dashboard::live();
             live.observe(&self.stats);
             let window = live.window;
-            let spark: Vec<f32> = live
-                .series
+            let series = live.series(self.mining_kind == MiningKind::Hacd);
+            let spark: Vec<f32> = series
                 .window(now_ms, SPARK_SPAN_MS)
                 .iter()
                 .map(|s| s.hps)
                 .collect();
-            let summary = live.series.summary(now_ms, window.span_ms());
+            let summary = series.summary(now_ms, window.span_ms());
             let events: Vec<_> = live
                 .events
                 .recent(if live.show_log { 24 } else { 4 })
@@ -428,12 +428,19 @@ impl MinerApp {
 
         // 1. Hash rate, straight from the worker, plus the trend the panel has
         //    measured for itself.
-        let (value, unit) = if s.hashrate_display.trim().is_empty() {
+        let measured = if is_hacd {
+            s.mining_kind == "hacd"
+        } else {
+            dashboard::has_block_rate(s)
+        };
+        let (value, unit) = if !measured || s.hashrate_display.trim().is_empty() {
             (t.dash_no_data.to_string(), String::new())
         } else {
             dashboard::split_value_unit(&s.hashrate_display)
         };
-        let devices = if is_hacd {
+        let devices = if !measured {
+            d.not_measured.to_string()
+        } else if is_hacd {
             format!("CPU {}", dashboard::format_hashrate(s.cpu_hashrate_hps))
         } else if s.cpu_hashrate_hps > 0.0 {
             format!(
@@ -446,7 +453,9 @@ impl MinerApp {
         };
         // The trend line is amber only when there is a trend. "Collecting
         // samples" set in the same accent as a measurement would read as one.
-        let delta = summary.and_then(|sum| dashboard::delta_vs_average(sum, s.hashrate_hps));
+        let delta = summary
+            .filter(|_| measured)
+            .and_then(|sum| dashboard::delta_vs_average(sum, s.hashrate_hps));
         let trend = match delta {
             Some(delta) => format!(
                 "{}{delta:.1}% {}",
@@ -459,7 +468,11 @@ impl MinerApp {
             ui,
             wide,
             &Kpi {
-                label: t.stat_hashrate,
+                label: &if is_hacd {
+                    t.stat_hashrate.to_string()
+                } else {
+                    format!("{} · {}", t.stat_hashrate, self.lang.repeat16())
+                },
                 value: &value,
                 unit: &unit,
                 sub: &devices,
@@ -503,7 +516,7 @@ impl MinerApp {
                 },
             );
         } else {
-            let share = if s.network_pct > 0.0 {
+            let share = if measured && s.network_pct > 0.0 {
                 format!("{} {:.6}%", d.network_share, s.network_pct)
             } else {
                 d.not_measured.to_string()
@@ -513,7 +526,11 @@ impl MinerApp {
                 narrow,
                 &Kpi {
                     label: t.stat_hac_day,
-                    value: &format!("{:.4}", s.hac_per_day),
+                    value: &if measured {
+                        format!("{:.4}", s.hac_per_day)
+                    } else {
+                        t.dash_no_data.to_string()
+                    },
                     unit: "HAC",
                     sub: &share,
                     foot: "",
@@ -547,12 +564,12 @@ impl MinerApp {
         // Only the display changes. `should_pause_for_profit` already refuses
         // to pause mining while the price is unset, and must keep doing so.
         let price_unset = hac_price_unset(s.hac_per_day, s.daily_revenue_eur);
-        let net_value = if price_unset {
+        let net_value = if !measured || price_unset {
             t.dash_no_data.to_string()
         } else {
             money(s.daily_net_eur)
         };
-        let net_sub = if price_unset {
+        let net_sub = if !measured || price_unset {
             format!("{}: -{}", d.net_cost_only, money(s.daily_cost_eur))
         } else {
             format!(
@@ -569,7 +586,9 @@ impl MinerApp {
                 value: &net_value,
                 unit: "",
                 sub: &net_sub,
-                foot: if price_unset {
+                foot: if !measured {
+                    d.not_measured
+                } else if price_unset {
                     d.net_price_unset
                 } else {
                     self.mode_label(self.mode_idx)
@@ -591,7 +610,11 @@ impl MinerApp {
             narrow,
             &Kpi {
                 label: t.stat_efficiency,
-                value: &format!("{:.1}", s.kh_per_j),
+                value: &if measured {
+                    format!("{:.1}", s.kh_per_j)
+                } else {
+                    t.dash_no_data.to_string()
+                },
                 unit: "kH/J",
                 sub: &format!("{:.0} W · {}", s.watts, self.power_label(t).to_lowercase()),
                 foot: if is_hacd {
@@ -618,14 +641,20 @@ impl MinerApp {
         gpu_errors: u32,
     ) -> Option<ChartWindow> {
         let mut picked = None;
-        dashboard::card_head(ui, d.perf_title, d.perf_sub, |ui| {
+        let subtitle = if self.mining_kind == MiningKind::Hac {
+            self.lang.repeat16()
+        } else {
+            d.perf_sub
+        };
+        dashboard::card_head(ui, d.perf_title, subtitle, |ui| {
             picked = dashboard::window_selector(ui, window);
         });
         ui.add_space(10.0);
 
         let segments = {
             let live = dashboard::live();
-            live.series.segments(now_ms, window.span_ms())
+            live.series(self.mining_kind == MiningKind::Hacd)
+                .segments(now_ms, window.span_ms())
         };
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CHART_H), egui::Sense::hover());

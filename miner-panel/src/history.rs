@@ -56,21 +56,26 @@ const WRITE_INTERVAL_MS: u64 = 60_000;
 /// so restoring a future timestamp would refuse every genuine reading the
 /// session is about to take.
 
-/// The file, beside the worker's own `miner-stats.json`.
-pub fn path_beside_stats(stats_path: &Path) -> PathBuf {
-    stats_path.with_file_name("miner-history.csv")
+/// The legacy file has neither heights nor workload tags. Keep it intact and
+/// start separate histories so a short-round rate can never be restored as HAC.
+pub fn path_beside_stats(stats_path: &Path, hacd: bool) -> PathBuf {
+    stats_path.with_file_name(if hacd {
+        "miner-history-hacd.csv"
+    } else {
+        "miner-history-hac-r16.csv"
+    })
 }
 
-static RESTORED: Once = Once::new();
-static NEXT_WRITE_MS: AtomicU64 = AtomicU64::new(0);
+static RESTORED: [Once; 2] = [Once::new(), Once::new()];
+static NEXT_WRITE_MS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
 /// Load an earlier session's readings into the live series, once per process.
 ///
 /// It must run before the first live reading is recorded: `Series` accepts
 /// samples in order only, so anything restored after the session has started
 /// would be refused as old news.
-pub fn restore_once(path: &Path, series: &mut Series, now_ms: u64) {
-    RESTORED.call_once(|| {
+pub fn restore_once(path: &Path, series: &mut Series, now_ms: u64, hacd: bool) {
+    RESTORED[usize::from(hacd)].call_once(|| {
         for sample in read_file(path, now_ms) {
             series.record(sample.unix_ms, sample.hps as f64);
         }
@@ -78,8 +83,8 @@ pub fn restore_once(path: &Path, series: &mut Series, now_ms: u64) {
 }
 
 /// Write the history down, at most once per interval. Returns whether it wrote.
-pub fn persist_if_due(path: &Path, series: &Series, now_ms: u64) -> bool {
-    persist_on_clock(&NEXT_WRITE_MS, path, series, now_ms)
+pub fn persist_if_due(path: &Path, series: &Series, now_ms: u64, hacd: bool) -> bool {
+    persist_on_clock(&NEXT_WRITE_MS[usize::from(hacd)], path, series, now_ms)
 }
 
 /// The same, against a caller-owned clock so the interval can be tested without
@@ -423,8 +428,10 @@ mod tests {
 
     #[test]
     fn the_history_sits_beside_the_workers_own_stats_file() {
-        let path = path_beside_stats(Path::new("/miner/work/miner-stats.json"));
-        assert_eq!(path.file_name().unwrap(), "miner-history.csv");
+        let stats = Path::new("/miner/work/miner-stats.json");
+        let path = path_beside_stats(stats, false);
+        assert_eq!(path.file_name().unwrap(), "miner-history-hac-r16.csv");
+        assert_ne!(path, path_beside_stats(stats, true));
         assert_eq!(
             path.parent(),
             Path::new("/miner/work/miner-stats.json").parent()

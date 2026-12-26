@@ -12,7 +12,10 @@ fn packaged_worker_submits_to_loopback() {
         .expect("extracted worker binary");
     let folder = std::env::temp_dir().join(format!("hacash worker test {}", std::process::id()));
     std::fs::create_dir(&folder).unwrap();
-    let sim = MinerApiSim::start(MinerPendingStuff::easy_for_test(1));
+    let mut pending = MinerPendingStuff::easy_for_test(800_000);
+    pending.block_intro.meta.difficulty = 0xfffffffeu32.into();
+    assert_eq!(x16rs::block_hash_repeat(pending.height), 16);
+    let sim = MinerApiSim::start(pending);
     assert!(sim.rpcaddr().starts_with("127.0.0.1:"));
     let config = folder.join("poworker.config.ini");
     std::fs::write(
@@ -43,5 +46,5 @@ fn packaged_worker_submits_to_loopback() {
         received,
         "worker never submitted a simulated result, {status}"
     );
-    assert_eq!(submission.get("height").map(String::as_str), Some("1"));
+    assert_eq!(submission.get("height").map(String::as_str), Some("800000"));
 }

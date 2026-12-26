@@ -272,12 +272,13 @@ impl MinerApp {
     /// restart. It is read once, before the first live reading is taken, and
     /// written back on its own slow interval.
     fn fold_into_history(&self) {
-        let path = crate::history::path_beside_stats(&self.stats_path);
+        let hacd = self.mining_kind == MiningKind::Hacd;
+        let path = crate::history::path_beside_stats(&self.stats_path, hacd);
         let now_ms = now_unix_ms();
         let mut live = crate::dashboard::live();
-        crate::history::restore_once(&path, &mut live.series, now_ms);
+        crate::history::restore_once(&path, live.series_mut(hacd), now_ms, hacd);
         live.observe(&self.stats);
-        crate::history::persist_if_due(&path, &live.series, now_ms);
+        crate::history::persist_if_due(&path, live.series(hacd), now_ms, hacd);
     }
 
     /// Take every line the worker has printed since the last call and file it:

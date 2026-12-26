@@ -163,8 +163,9 @@ __inline__ void sha512_init(sha512_ctx_t *sha512_ctx, uint8_t *payload_addr)
     sha512_ctx->val[7] = I64(0x5BE0CD19137E2179);
 
     sha512_ctx->payload_addr = payload_addr;
-    sha512_ctx->len[0] = 32 << 3;
-    sha512_ctx->len[1] = 32 >> 61;    
+    /* A fixed 32-byte input is 256 bits. Never shift a 32-bit int by 61. */
+    sha512_ctx->len[0] = 256;
+    sha512_ctx->len[1] = 0;
 }
 
 /**
@@ -248,8 +249,8 @@ __inline__ void sha512_stage2(sha512_ctx_t *sha512_ctx,
     sha512_memcpy(len_be, temp_data_p, 16);
     sha512_hash_factory(sha512_ctx, temp_data);
 
-    /*encode the hash val to big endian byte array*/
-    for (unsigned i = 0; i < 6; i++) {
+    /* X16RS retains the first 32 bytes. Each store writes eight bytes. */
+    for (unsigned i = 0; i < 4; i++) {
         sha512_encode(sha512_ctx->val[i], output, i * 8);
     }
 }

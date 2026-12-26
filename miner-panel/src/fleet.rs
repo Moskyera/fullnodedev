@@ -520,7 +520,8 @@ impl FleetState {
             } else {
                 RowState::Offline
             },
-            hashrate: local.hashrate_hps,
+            hashrate: reported_rate(local),
+            diamond: local.mining_kind == "hacd",
             hac_day: local.hac_per_day,
             watts: local.watts,
             height: local.height,
@@ -533,7 +534,8 @@ impl FleetState {
                     name: peer.name.clone(),
                     detail: String::new(),
                     state: RowState::Online,
-                    hashrate: stats.hashrate_hps,
+                    hashrate: reported_rate(stats),
+                    diamond: stats.mining_kind == "hacd",
                     hac_day: stats.hac_per_day,
                     watts: stats.watts,
                     height: stats.height,
@@ -550,7 +552,8 @@ impl FleetState {
                         name: peer.name.clone(),
                         detail,
                         state,
-                        hashrate: 0.0,
+                        hashrate: None,
+                        diamond: false,
                         hac_day: 0.0,
                         watts: 0.0,
                         height: 0,
@@ -574,9 +577,17 @@ impl FleetState {
         let mut total_hashrate = 0.0;
         let mut total_hac = 0.0;
         let mut total_watts = 0.0;
+        // A mixed fleet cannot add diamond searches and block hashes together.
+        let diamond_only = !rows
+            .iter()
+            .any(|row| row.state == RowState::Online && !row.diamond);
+        let mut measured = false;
         for row in rows.iter().filter(|row| row.state == RowState::Online) {
-            total_hashrate += row.hashrate;
-            total_hac += row.hac_day;
+            if let Some(rate) = row.hashrate.filter(|_| row.diamond == diamond_only) {
+                total_hashrate += rate;
+                total_hac += row.hac_day;
+                measured = true;
+            }
             total_watts += row.watts;
         }
         let (answering, configured) = self.workers_online();
@@ -595,7 +606,19 @@ impl FleetState {
         let card_w = ((width - CARD_GAP * 3.0) / 4.0).floor().max(60.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = CARD_GAP;
-            overview_card(ui, card_w, l.kpi_hashrate, &format_hashrate(total_hashrate));
+            let rate = if measured {
+                format_hashrate(total_hashrate)
+            } else {
+                NO_VALUE.to_string()
+            };
+            let rate_label = if diamond_only && measured {
+                "HACD"
+            } else if measured {
+                crate::i18n::active_lang().repeat16()
+            } else {
+                l.kpi_hashrate
+            };
+            overview_card(ui, card_w, rate_label, &rate);
             overview_card(
                 ui,
                 card_w,
@@ -603,7 +626,12 @@ impl FleetState {
                 &format!("{answering} / {configured}"),
             );
             overview_card(ui, card_w, l.kpi_power, &format!("{total_watts:.0} W"));
-            overview_card(ui, card_w, l.kpi_hac_day, &format!("{total_hac:.4}"));
+            let hac = if measured {
+                format!("{total_hac:.4}")
+            } else {
+                NO_VALUE.to_string()
+            };
+            overview_card(ui, card_w, l.kpi_hac_day, &hac);
         });
 
         ui.add_space(CARD_GAP);
@@ -1015,13 +1043,19 @@ impl RowState {
     }
 }
 
+fn reported_rate(stats: &MiningStatsSnapshot) -> Option<f64> {
+    (stats.mining_kind == "hacd" || crate::dashboard::has_block_rate(stats))
+        .then_some(stats.hashrate_hps)
+}
+
 struct WorkerRow {
     name: String,
     /// Second line under the name, drawn only when there is something to say:
     /// why this worker has no numbers. Empty for a worker that is answering.
     detail: String,
     state: RowState,
-    hashrate: f64,
+    hashrate: Option<f64>,
+    diamond: bool,
     hac_day: f64,
     watts: f64,
     height: u64,
@@ -1046,8 +1080,12 @@ impl WorkerRow {
             ];
         }
         [
-            format_hashrate(self.hashrate),
-            format!("{:.4}", self.hac_day),
+            self.hashrate
+                .map(format_hashrate)
+                .unwrap_or_else(|| NO_VALUE.to_string()),
+            self.hashrate
+                .map(|_| format!("{:.4}", self.hac_day))
+                .unwrap_or_else(|| NO_VALUE.to_string()),
             format!("{:.0} W", self.watts),
             if self.height > 0 {
                 crate::dashboard::group_thousands(self.height)
@@ -2193,6 +2231,24 @@ fn write_http_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_workers_cannot_contribute_short_rounds_to_the_fleet() {
+        let mut snapshot = MiningStatsSnapshot {
+            mining_kind: "hac".into(),
+            hashrate_hps: 345.0,
+            height: 1,
+            ..Default::default()
+        };
+        assert_eq!(reported_rate(&snapshot), None);
+        snapshot.height = 799_999;
+        assert_eq!(reported_rate(&snapshot), Some(345.0));
+        snapshot.mining_kind.clear();
+        assert_eq!(reported_rate(&snapshot), None);
+        snapshot.mining_kind = "hacd".into();
+        snapshot.height = 0;
+        assert_eq!(reported_rate(&snapshot), Some(345.0));
+    }
 
     const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const WRONG_TOKEN: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";

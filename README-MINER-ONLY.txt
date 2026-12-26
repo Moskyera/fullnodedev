@@ -11,8 +11,11 @@ select No GPU and at least one CPU thread, then restart. Both packages
 include poworker-cpu. Check the log for CPU work and confirm that the
 reward address belongs to you.
 
-On the Radeon RX 9070 XT with AMD OpenCL 3686.0 we observed inconsistent
-GPU results during local tests. Use CPU mode on this configuration.
+Version 0.5.15 fixes incorrect GPU results reproduced on the RX 9070 XT.
+Extract the entire archive into a new folder, including x16rs/opencl.
+Look for "X16RS repeat=16 CPU/GPU integrity self-test passed" in the log.
+HAC speeds count complete 16-round hashes. Run Auto Tune again before
+comparing rates. Keep the CPU checks enabled on every device.
 
 CHECK THE DOWNLOAD BEFORE YOU RUN IT
 ------------------------------------

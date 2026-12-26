@@ -249,14 +249,49 @@ impl HashrateTotals {
     fn total_hps(self) -> f64 {
         self.gpu_hps + self.cpu_hps
     }
+
+    fn network_estimate(self, target_rates: f64, height: u64) -> (f64, f64) {
+        let mut fraction = if target_rates.is_finite() && target_rates > 0.0 {
+            self.total_hps() / target_rates
+        } else {
+            0.0
+        };
+        if !fraction.is_finite() || fraction < 0.0 {
+            fraction = 0.0;
+        } else if fraction > 1.0 {
+            fraction = 1.0;
+        }
+        let hac_per_day = fraction * ONEDAY_BLOCK_NUM * block_reward_number(height) as f64;
+        (fraction * 100.0, hac_per_day)
+    }
 }
 
 #[derive(Default)]
 struct HashrateTracker {
-    by_worker: HashMap<usize, WorkerHashrate>,
+    // Keep the worker's existing speed history for internal policy decisions.
+    // A separate history prevents faster, lower-round samples from leaking into
+    // the first displayed repeat-16 average when a node catches up.
+    control: RateHistory,
+    repeat16: RateHistory,
 }
 
 impl HashrateTracker {
+    fn record_result(&mut self, result: &BlockMiningResult, now_ms: u64) {
+        self.control.record_result(result, now_ms);
+        if crate::mining_stats::is_repeat16(result.height) {
+            self.repeat16.record_result(result, now_ms);
+        } else if result.use_secs > 0.0 {
+            self.repeat16.by_worker.remove(&result.worker_id);
+        }
+    }
+}
+
+#[derive(Default)]
+struct RateHistory {
+    by_worker: HashMap<usize, WorkerHashrate>,
+}
+
+impl RateHistory {
     fn record_result(&mut self, result: &BlockMiningResult, now_ms: u64) {
         self.record_sample(
             result.worker_id,
@@ -1837,7 +1872,8 @@ fn deal_block_mining_results(
     let drain_cap = (vene as usize * 4).max(RESULT_DRAIN_MIN_PER_TICK);
     let mut deal_hei = 0u64;
     let mut most = Arc::new(BlockMiningResult::new());
-    let mut total_nonce_space = 0u64;
+    let mut displayed_nonce_space = 0u64;
+    let mut displayed_difficulty = 0u32;
     let mut gpu_nonce_space = 0u64;
     let mut cpu_nonce_space = 0u64;
     let mut recv_count = 0;
@@ -1849,16 +1885,24 @@ fn deal_block_mining_results(
     let live_template = live_template_identity();
     while let Ok(res) = result_ch_rx.try_recv() {
         deal_hei = res.height;
+        // A single drain can straddle the round boundary. Keep the display
+        // counts and network difficulty aligned with the reported work.
+        if crate::mining_stats::is_repeat16(res.height) {
+            displayed_difficulty = res.network_difficulty;
+            let covered = res.gpu_nonce_space as u64 + res.cpu_nonce_space as u64;
+            displayed_nonce_space += if covered > 0 {
+                covered
+            } else {
+                res.nonce_space as u64
+            };
+        }
         // Prefer actual mined counts when recovery mined only a prefix of the plan.
         if res.gpu_nonce_space > 0 || res.cpu_nonce_space > 0 {
-            total_nonce_space += res.gpu_nonce_space as u64 + res.cpu_nonce_space as u64;
             gpu_nonce_space += res.gpu_nonce_space as u64;
             cpu_nonce_space += res.cpu_nonce_space as u64;
         } else if res.is_gpu {
-            total_nonce_space += res.nonce_space as u64;
             gpu_nonce_space += res.nonce_space as u64;
         } else {
-            total_nonce_space += res.nonce_space as u64;
             cpu_nonce_space += res.nonce_space as u64;
         }
         rate_tracker.record_result(&res, now_ms);
@@ -1935,21 +1979,8 @@ fn deal_block_mining_results(
     // cannot know is the pool's fee and its own luck, so it is gross
     // network-share revenue and not the payout.
     let target_rates = u32_to_rates(most.network_difficulty, TARGET_BLOCK_TIME);
-    let rates = rate_tracker.totals(now_ms);
-    let gpu_hashrate = rates.gpu_hps;
-    let cpu_hashrate = rates.cpu_hps;
-    let nonce_rates = rates.total_hps();
-    let mut mnper = if target_rates.is_finite() && target_rates > 0.0 {
-        nonce_rates / target_rates
-    } else {
-        0.0
-    };
-    if !mnper.is_finite() || mnper < 0.0 {
-        mnper = 0.0;
-    } else if mnper > 1.0 {
-        mnper = 1.0;
-    }
-    let hac1day = mnper * ONEDAY_BLOCK_NUM * block_reward_number(deal_hei) as f64;
+    let control = rate_tracker.control.totals(now_ms);
+    let (_, hac1day) = control.network_estimate(target_rates, deal_hei);
     let active_cpu = cnf.runtime.active_cpu_assist.load(Relaxed);
     cnf.runtime
         .maybe_adjust_supervene(&cnf.efficiency, gpu_nonce_space, cpu_nonce_space);
@@ -1984,31 +2015,54 @@ fn deal_block_mining_results(
         PROFIT_PAUSE_SINCE_MS.store(0, Relaxed);
         cnf.runtime.paused_unprofitable.store(false, Relaxed);
     }
-    let eff_line = format_efficiency_line(
-        nonce_rates,
-        hac1day,
-        mnper * 100.0,
-        &cnf.efficiency,
-        &cnf.gpu_profile,
-        active_cpu,
-        measured_gpu_w,
-    );
-    flush!(
-        "{} {} | {} | best {}.        \r",
-        most.nonce_start,
-        total_nonce_space,
-        eff_line,
-        hex::encode(hash_left_zero_pad3(&most_hash))
-    );
+    let report_rate = crate::mining_stats::is_repeat16(deal_hei);
+    let rates = if report_rate {
+        rate_tracker.repeat16.totals(now_ms)
+    } else {
+        // The snapshot builder uses the raw activity to distinguish idle from
+        // mining, then suppresses all rate fields for these heights.
+        control
+    };
+    let (network_pct, hac_per_day) = if report_rate {
+        rates.network_estimate(
+            u32_to_rates(displayed_difficulty, TARGET_BLOCK_TIME),
+            deal_hei,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    if report_rate {
+        let eff_line = format_efficiency_line(
+            rates.total_hps(),
+            hac_per_day,
+            network_pct,
+            &cnf.efficiency,
+            &cnf.gpu_profile,
+            active_cpu,
+            measured_gpu_w,
+        );
+        flush!(
+            "{} {} | {} | x16rs repeat=16 | best {}.        \r",
+            most.nonce_start,
+            displayed_nonce_space,
+            eff_line,
+            hex::encode(hash_left_zero_pad3(&most_hash))
+        );
+    } else {
+        flush!(
+            "[Mining] height {} | HAC speed hidden until x16rs repeat=16.        \r",
+            deal_hei
+        );
+    }
     let paused = cnf.runtime.paused_unprofitable.load(Relaxed);
     crate::mining_stats::emit_from_batch_aggregate(
         &crate::mining_stats::BatchAggregate {
-            hashrate: nonce_rates,
-            hac_per_day: hac1day,
-            network_pct: mnper * 100.0,
+            hashrate: rates.total_hps(),
+            hac_per_day,
+            network_pct,
             height: deal_hei,
-            gpu_hashrate,
-            cpu_hashrate,
+            gpu_hashrate: rates.gpu_hps,
+            cpu_hashrate: rates.cpu_hps,
             paused,
         },
         &cnf.efficiency,
@@ -2705,8 +2759,35 @@ mod tests {
     }
 
     #[test]
-    fn sequential_batches_from_one_worker_are_not_counted_as_parallel() {
+    fn repeat16_display_never_inherits_a_lower_round_rate() {
         let mut tracker = HashrateTracker::default();
+        let mut batch = BlockMiningResult {
+            worker_id: 0,
+            height: 749_999,
+            nonce_space: 100_000,
+            gpu_nonce_space: 90_000,
+            cpu_nonce_space: 10_000,
+            use_secs: 1.0,
+            ..Default::default()
+        };
+        tracker.record_result(&batch, 100);
+        assert_eq!(tracker.control.totals(100).total_hps(), 100_000.0);
+        assert_eq!(tracker.repeat16.totals(100).total_hps(), 0.0);
+        batch.height = 750_000;
+        batch.use_secs = 2.0;
+        tracker.record_result(&batch, 200);
+        assert_eq!(tracker.control.totals(200).total_hps(), 87_500.0);
+        let shown = tracker.repeat16.totals(200);
+        assert_eq!(shown.gpu_hps, 45_000.0);
+        assert_eq!(shown.cpu_hps, 5_000.0);
+        batch.height = 749_999;
+        tracker.record_result(&batch, 300);
+        assert_eq!(tracker.repeat16.totals(300).total_hps(), 0.0);
+    }
+
+    #[test]
+    fn sequential_batches_from_one_worker_are_not_counted_as_parallel() {
+        let mut tracker = RateHistory::default();
         for now_ms in [0, 10, 20, 30] {
             tracker.record_sample(0, 1_048_576, 1_048_576, 0, true, 0.010, now_ms);
         }
@@ -2718,7 +2799,7 @@ mod tests {
 
     #[test]
     fn latest_rates_from_parallel_workers_are_summed() {
-        let mut tracker = HashrateTracker::default();
+        let mut tracker = RateHistory::default();
         tracker.record_sample(0, 1_000_000, 1_000_000, 0, true, 0.010, 100);
         tracker.record_sample(1, 100_000, 0, 100_000, false, 0.100, 100);
         tracker.record_sample(2, 100_000, 0, 100_000, false, 0.100, 100);
@@ -2732,7 +2813,7 @@ mod tests {
 
     #[test]
     fn stale_worker_rates_expire() {
-        let mut tracker = HashrateTracker::default();
+        let mut tracker = RateHistory::default();
         tracker.record_sample(0, 1_000_000, 1_000_000, 0, true, 0.010, 0);
         assert!(tracker.totals(WORKER_RATE_STALE_MS).total_hps() > 0.0);
         assert_eq!(tracker.totals(WORKER_RATE_STALE_MS + 1).total_hps(), 0.0);

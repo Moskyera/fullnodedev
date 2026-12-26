@@ -1711,6 +1711,9 @@ pub fn run_baseline_on<B: GateBackend>(
     warmup_batches: u32,
     headers: u32,
 ) -> Result<BaselineReport, String> {
+    if x16rs::block_hash_repeat(height) != 16 {
+        return Err("HAC benchmark requires a 16-round height".into());
+    }
     backend.check_shape(shape)?;
     let device = backend.open(shape)?;
     let per_batch = shape.nonces();
@@ -1978,6 +1981,9 @@ pub fn run_ab(
     warmup_batches: u32,
     headers: u32,
 ) -> Result<AbReport, String> {
+    if x16rs::block_hash_repeat(height) != 16 {
+        return Err("HAC benchmark requires a 16-round height".into());
+    }
     let a = open_device(dir_a, platform, device, shape)?;
     let b = open_device(dir_b, platform, device, shape)?;
     let per_batch = shape.nonces();

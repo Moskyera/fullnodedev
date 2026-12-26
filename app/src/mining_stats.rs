@@ -8,6 +8,12 @@ use basis::difficulty::rates_to_show;
 use crate::efficiency::{EfficiencyConf, atomic_write_private};
 use crate::mining_runtime::MiningRuntimeState;
 
+/// Public HAC speed figures compare only work at the full network round count.
+/// Derive it from consensus so the worker and panel use the same boundary.
+pub fn is_repeat16(height: u64) -> bool {
+    x16rs::block_hash_repeat(height) == 16
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct MiningStatsSnapshot {
     pub status: String,
@@ -186,6 +192,26 @@ pub fn build_mining_stats(
         .unwrap_or_else(|| eff.estimate_gpu_watts(profile));
     let cpu_w = active_cpu as f64 * eff.cpu_watts_per_thread;
     let watts = gpu_w + cpu_w;
+    // Keep worker state and sensor readings live at lower heights. The existing
+    // JSON schema expects numeric rates, so clear them and use an unavailable
+    // display value. Consumers can distinguish unavailable from a measured zero
+    // via is_repeat16(height). These values never feed back into worker policy.
+    let report_rate = is_repeat16(height);
+    let status = if paused {
+        "paused".to_string()
+    } else if hashrate > 0.0 {
+        "mining".to_string()
+    } else {
+        "idle".to_string()
+    };
+    let metric = |value| if report_rate { value } else { 0.0 };
+    let display = |rate| {
+        if report_rate {
+            rates_to_show(rate)
+        } else {
+            "-".to_string()
+        }
+    };
     let kh_per_j = if watts > 0.0 {
         hashrate / watts / 1000.0
     } else {
@@ -194,33 +220,26 @@ pub fn build_mining_stats(
     let daily_cost = watts * 24.0 / 1000.0 * eff.power_cost_kwh;
     let daily_revenue = hac_per_day * eff.hac_price;
     let daily_net = daily_revenue - daily_cost;
-    let status = if paused {
-        "paused".to_string()
-    } else if hashrate > 0.0 {
-        "mining".to_string()
-    } else {
-        "idle".to_string()
-    };
     MiningStatsSnapshot {
         status,
-        hashrate_hps: hashrate,
-        hashrate_display: rates_to_show(hashrate),
+        hashrate_hps: metric(hashrate),
+        hashrate_display: display(hashrate),
         watts,
-        kh_per_j,
-        hac_per_day,
-        network_pct,
+        kh_per_j: metric(kh_per_j),
+        hac_per_day: metric(hac_per_day),
+        network_pct: metric(network_pct),
         daily_cost_eur: daily_cost,
-        daily_revenue_eur: daily_revenue,
-        daily_net_eur: daily_net,
+        daily_revenue_eur: metric(daily_revenue),
+        daily_net_eur: metric(daily_net),
         height,
         gpu_profile: profile.to_string(),
         configured_work_groups,
         oom_allowed_work_groups,
         thermal_cap_work_groups,
         effective_work_groups,
-        gpu_hashrate_hps,
-        cpu_hashrate_hps,
-        gpu_hashrate_display: rates_to_show(gpu_hashrate_hps),
+        gpu_hashrate_hps: metric(gpu_hashrate_hps),
+        cpu_hashrate_hps: metric(cpu_hashrate_hps),
+        gpu_hashrate_display: display(gpu_hashrate_hps),
         gpu_temp_c: sensor_temperature(gpu_temp_c),
         gpu_board_power_w: measured_gpu_w,
         // The CPU term is an estimate, so the total is only a measurement when
@@ -441,6 +460,90 @@ mod tests {
             gpu_temp_c,
             gpu_board_power_w,
         )
+    }
+
+    #[test]
+    fn hac_rates_are_available_only_at_repeat16_heights() {
+        let mut eff = efficiency();
+        eff.hac_price = 12.0;
+        let sample = |height| {
+            build_mining_stats(
+                1_000_000.0,
+                0.5,
+                0.01,
+                &eff,
+                "amd_profit",
+                1,
+                height,
+                false,
+                48,
+                48,
+                0,
+                48,
+                900_000.0,
+                100_000.0,
+                Some(56.0),
+                Some(230.0),
+            )
+        };
+        for height in [0, 1, 749_999] {
+            assert!(!is_repeat16(height));
+            let stats = sample(height);
+            assert_eq!(stats.status, "mining");
+            assert_eq!(stats.height, height);
+            assert_eq!(stats.hashrate_display, "-");
+            assert_eq!(stats.gpu_hashrate_display, "-");
+            assert_eq!(stats.gpu_temp_c, Some(56.0));
+            assert_eq!(stats.gpu_board_power_w, Some(230.0));
+            assert!(stats.daily_cost_eur > 0.0);
+            let json = serde_json::to_value(&stats).unwrap();
+            for key in [
+                "hashrate_hps",
+                "cpu_hashrate_hps",
+                "gpu_hashrate_hps",
+                "kh_per_j",
+                "hac_per_day",
+                "network_pct",
+                "daily_revenue_eur",
+                "daily_net_eur",
+            ] {
+                assert_eq!(json[key].as_f64(), Some(0.0), "{key} at height {height}");
+            }
+        }
+        for height in [750_000, 800_000] {
+            assert!(is_repeat16(height));
+            let stats = sample(height);
+            assert_eq!(stats.hashrate_hps, 1_000_000.0);
+            assert_eq!(stats.gpu_hashrate_hps, 900_000.0);
+            assert_eq!(stats.cpu_hashrate_hps, 100_000.0);
+            assert_eq!(stats.hashrate_display, rates_to_show(1_000_000.0));
+            assert_eq!(stats.gpu_hashrate_display, rates_to_show(900_000.0));
+            assert_eq!(stats.hac_per_day, 0.5);
+            assert_eq!(stats.network_pct, 0.01);
+            assert_eq!(stats.daily_revenue_eur, 6.0);
+        }
+    }
+
+    #[test]
+    fn diamond_numbers_are_never_filtered_as_hac_heights() {
+        let stats = build_diamond_mining_stats(
+            12_345.0,
+            &efficiency(),
+            "",
+            1,
+            42,
+            "",
+            false,
+            0,
+            0,
+            0,
+            0,
+            0.0,
+            12_345.0,
+        );
+        assert_eq!(stats.mining_kind, "hacd");
+        assert_eq!(stats.hashrate_hps, 12_345.0);
+        assert_eq!(stats.hashrate_display, rates_to_show(12_345.0));
     }
 
     #[test]

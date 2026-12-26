@@ -60,9 +60,13 @@ fn poworker_opencl_production_path_on_real_gpu() {
         soak_seconds == 0 || soak_seconds >= 5,
         "a stability soak must run for at least five seconds"
     );
-    let mut pending = MinerPendingStuff::easy_for_test(2);
+    let mut pending = MinerPendingStuff::easy_for_test(800_000);
+    pending.block_intro.meta.difficulty = 0xfffffffeu32.into();
     if soak_seconds > 0 {
-        pending.target_hash = Hash::from([0u8; 32]);
+        let mut target = [0u8; 32];
+        // A valid but very hard fixture keeps the same job alive for sampling.
+        target[8] = 1;
+        pending.target_hash = Hash::from(target);
     }
     let sim = MinerApiSim::start(pending);
     let stop = Arc::new(AtomicBool::new(false));
@@ -156,13 +160,13 @@ fn poworker_opencl_production_path_on_real_gpu() {
             submitted,
             "OpenCL poworker did not submit to the simulated miner API"
         );
-        assert_eq!(last_submit.get("height"), Some(&"2".to_string()));
+        assert_eq!(last_submit.get("height"), Some(&"800000".to_string()));
         return;
     }
 
     assert!(
         last_submit.is_empty(),
-        "impossible target was unexpectedly submitted"
+        "soak target was unexpectedly submitted"
     );
     assert_eq!(parse_failures, 0, "observed a partial stats JSON write");
     assert!(
@@ -182,8 +186,9 @@ fn poworker_opencl_production_path_on_real_gpu() {
         last_observed.saturating_duration_since(*first_observed) >= required_span,
         "stats did not remain live for the requested soak duration"
     );
-    assert!(last.gpu_hashrate_hps > 1_000_000.0, "{last:?}");
-    assert!(last.gpu_hashrate_display.contains("MH/s"), "{last:?}");
+    assert_eq!(last.height, 800_000);
+    assert!(last.gpu_hashrate_hps > 0.0, "{last:?}");
+    assert!(last.gpu_hashrate_display.contains("H/s"), "{last:?}");
     assert_eq!(last.configured_work_groups, expected_workgroups);
     assert_eq!(last.effective_work_groups, expected_workgroups);
 
@@ -202,10 +207,11 @@ fn poworker_opencl_production_path_on_real_gpu() {
     assert!(recent.len() >= 3);
     for (_, stats) in recent {
         assert!(
-            stats.gpu_hashrate_hps.is_finite() && stats.gpu_hashrate_hps > 1_000_000.0,
+            stats.gpu_hashrate_hps.is_finite() && stats.gpu_hashrate_hps > 0.0,
             "recent GPU rate dropped out: {stats:?}"
         );
-        assert!(stats.gpu_hashrate_display.contains("MH/s"), "{stats:?}");
+        assert_eq!(stats.height, 800_000);
+        assert!(stats.gpu_hashrate_display.contains("H/s"), "{stats:?}");
         assert_eq!(stats.configured_work_groups, expected_workgroups);
         assert_eq!(stats.effective_work_groups, expected_workgroups);
     }

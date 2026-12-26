@@ -479,14 +479,18 @@ jobs:
 
             ### Checking GPU results
 
-            The worker checks GPU candidates on the CPU. An integrity failure
-            disables that device for the session. On a Radeon RX 9070 XT with AMD
-            OpenCL 3686.0 we observed intermittent mismatches in offline tests.
-            For this configuration select **No GPU** and at least one CPU thread.
+            This release fixes a SHA-512 output buffer overrun in the X16RS
+            kernel reproduced on the Radeon RX 9070 XT (AMD OpenCL 3686.0).
+            Extract the whole archive into a new folder so the worker and the
+            OpenCL files match. Run Auto Tune again on the selected device.
+            HAC benchmarks and the panel report full 16-round hashes only.
+            Each OpenCL block device must first pass a 16-round comparison
+            with the CPU. The worker also verifies candidates during mining.
+            An integrity failure disables the device for the session.
 
             HAC supports OpenCL GPUs and a standalone CPU worker without OpenCL.
-            Both packages include poworker-cpu. Use at least one CPU thread,
-            turn off OpenCL and CUDA and check your reward address before starting.
+            Both packages include poworker-cpu. For CPU-only mining choose
+            **No GPU** and at least one CPU thread. Check your reward address.
             The release tests submit one simulated CPU result from each extracted
             package to a local fixture. No live mining is performed by these tests.
             Auto Tune supports one selected GPU per poworker config; use separate instances/configs for heterogeneous GPUs.

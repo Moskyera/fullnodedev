@@ -317,7 +317,8 @@ impl MinerApp {
             None => crate::worker_log_tail::stop(),
         }
         let mut cmd = Command::new(&worker_path);
-        cmd.current_dir(&self.work_dir);
+        cmd.current_dir(&self.work_dir)
+            .env_remove("HACASH_REPEAT16_BENCH_SECONDS");
         match Self::spawn_worker_with_logs(&mut cmd) {
             Ok((child, rx)) => {
                 crate::dashboard::live().events.begin_worker_session();

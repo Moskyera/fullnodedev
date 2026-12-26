@@ -390,7 +390,8 @@ impl EventLog {
 /// there is exactly one panel window per process.
 #[derive(Default)]
 pub struct Live {
-    pub series: Series,
+    // HAC block rates and HACD diamond searches have different workloads.
+    series: [Series; 2],
     pub events: EventLog,
     pub window: ChartWindow,
     /// Whether the Mining Control card is showing the raw worker log.
@@ -403,12 +404,27 @@ impl Default for ChartWindow {
     }
 }
 
+pub fn has_block_rate(stats: &MiningStatsSnapshot) -> bool {
+    stats.mining_kind == "hac" && app::mining_stats::is_repeat16(stats.height)
+}
+
 impl Live {
+    pub fn series(&self, hacd: bool) -> &Series {
+        &self.series[usize::from(hacd)]
+    }
+
+    pub fn series_mut(&mut self, hacd: bool) -> &mut Series {
+        &mut self.series[usize::from(hacd)]
+    }
+
     /// Fold one worker snapshot into the history. Called once per frame; the
     /// spacing and freshness rules inside `Series::record` decide what is kept.
     pub fn observe(&mut self, stats: &MiningStatsSnapshot) {
-        self.series
-            .record(stats.updated_unix_ms, stats.hashrate_hps);
+        let diamond = stats.mining_kind == "hacd";
+        if diamond || has_block_rate(stats) {
+            self.series_mut(diamond)
+                .record(stats.updated_unix_ms, stats.hashrate_hps);
+        }
     }
 }
 
@@ -1677,6 +1693,31 @@ pub fn terms_rows(t: &Strings, terms: &PoolTerms) -> Vec<(&'static str, String)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_history_only_accepts_real_repeat16_and_separates_diamonds() {
+        let mut live = Live::default();
+        let mut stats = MiningStatsSnapshot {
+            mining_kind: "hac".into(),
+            updated_unix_ms: 10_000,
+            hashrate_hps: 999.0,
+            ..Default::default()
+        };
+        for height in [0, 1, 49_999, 749_999] {
+            stats.height = height;
+            live.observe(&stats);
+        }
+        assert!(live.series(false).window(10_000, 10_000).is_empty());
+        stats.height = 750_000;
+        stats.hashrate_hps = 123.0;
+        live.observe(&stats);
+        stats.mining_kind = "hacd".into();
+        stats.height = 0;
+        stats.hashrate_hps = 456.0;
+        live.observe(&stats);
+        assert_eq!(live.series(false).window(10_000, 10_000)[0].hps, 123.0);
+        assert_eq!(live.series(true).window(10_000, 10_000)[0].hps, 456.0);
+    }
     use crate::i18n::{Lang, strings};
     use crate::stats_poll::units_to_amount;
 

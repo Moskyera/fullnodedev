@@ -16,7 +16,7 @@ HACD mining is CPU/fullnode-only and never uses OpenCL.
 
 The worker checks the best result and every reported GPU share on the CPU. If any check fails, it discards the entire GPU batch and disables that device for the session. Other working GPUs and configured CPU threads can continue. The affected worker waits half a second between small CPU batches of up to 64 nonces. This limited recovery can still produce a valid result, so a successful submission alone cannot confirm that a GPU is working.
 
-On a Radeon RX 9070 XT with AMD OpenCL 3686.0, local tests found inconsistent results even after the startup test passed. Use CPU mode on this configuration.
+Version 0.5.15 corrects a SHA-512 buffer overrun reproduced on a Radeon RX 9070 XT with AMD OpenCL 3686.0. Extract the entire release into a new folder and run Auto Tune again. If a device still fails a check, switch to CPU mode.
 
 1. Stop the worker and open **Settings**.
 2. Choose **No GPU** and start with **one CPU thread**.
@@ -25,6 +25,21 @@ On a Radeon RX 9070 XT with AMD OpenCL 3686.0, local tests found inconsistent re
 The dashboard keeps the warning visible until the next worker session. A failed startup self-test also excludes that device. If no GPU passes the startup checks, the worker stops. The panel waits for a manual start after an integrity failure.
 
 ### Offline verification for maintainers
+
+The Windows RX 9070 XT check used AMD-APP 3686.0 with no CPU assist.
+The fixed-work test used height 800,000, four headers, four warm-up batches
+and nine runs of twelve batches each. At 64 × 256 × 64 the median was
+26.37 MH/s. A separate timed run completed 475,004,928 full hashes in
+18.030 seconds including CPU verification of 453 batch winners (26.35 MH/s).
+These measurements describe this card and driver. They do not predict pool payouts.
+
+To repeat the timed check in PowerShell, select one OpenCL device, then run
+the following commands in the extracted folder.
+
+```powershell
+$env:HACASH_REPEAT16_BENCH_SECONDS = "30"
+try { .\poworker.exe } finally { Remove-Item Env:\HACASH_REPEAT16_BENCH_SECONDS }
+```
 
 These focused tests use simulated failures and fixed inputs. They require no pool connection, wallet, or active mining. The OpenCL build needs the OpenCL development library.
 
@@ -179,7 +194,11 @@ With `cpu_assist = true`, the GPU runs OpenCL and Ryzen threads mine on CPU **in
 
 When AMD is detected, the OpenCL compiler enables the `amd_bfe` path (`NO_AMD_OPS=0`). Cache names include the sanitized device, device id, architecture and optional diamond suffix: `DeviceName_<id>_<arch>[_dia].bin`.
 
-Every gfx1201 startup runs a Groestl integrity self-test, and every production GPU result is CPU-verified before submission.
+Every OpenCL block device must pass a 16-round test using its production kernel. The worker checks up to 1,024 nonce and hash pairs plus the winning pair against the CPU. The gfx1201 also runs its Groestl check. Every production GPU candidate is CPU-verified before submission.
+
+### Measuring 16-round HAC throughput
+
+Select one device. Set `HACASH_REPEAT16_BENCH_SECONDS=30` for one run of `poworker` and clear it before starting normal mining. This offline test uses a header at height 800,000. It excludes warm-up and divides completed nonces by elapsed time including verification of each batch winner. The panel omits rates for earlier blocks with fewer rounds. HACD has its own separate workload.
 
 ## HAC CPU-only fallback (Ryzen, no GPU)
 

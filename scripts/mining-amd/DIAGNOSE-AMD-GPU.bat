@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal EnableExtensions DisableDelayedExpansion
 title AMD OpenCL diagnostic (gfx1201 / RX 9070 XT)
 
 set "REPO_ROOT=%~dp0..\.."
@@ -43,32 +43,17 @@ if not exist "%CFG%" (
     goto :done
 )
 
-echo --- 4) Pure-GPU benchmark (45s, cpu_assist=false) ---
-echo  Stopping running poworker if any...
-taskkill /IM poworker.exe /F >nul 2>&1
-
-copy /Y "%CFG%" "%CFG%.diagbak" >nul
-powershell -NoProfile -Command ^
-  "$p='%CFG%'; $t=Get-Content $p -Raw; $t=$t -replace '(?m)^cpu_assist\s*=\s*\w+','cpu_assist = false'; if($t -notmatch 'benchmark_seconds'){ $t += \"`n[efficiency]`nbenchmark_seconds = 45`n\" } else { $t = $t -replace '(?m)^benchmark_seconds\s*=\s*\d+','benchmark_seconds = 45' }; Set-Content $p $t -NoNewline"
-
-echo  Running poworker benchmark — watch for SKIPPED/OOM lines...
-"%BIN%\poworker.exe" > "%BIN%\diagnose-benchmark.log" 2>&1
-type "%BIN%\diagnose-benchmark.log"
-
-copy /Y "%CFG%.diagbak" "%CFG%" >nul
-del "%CFG%.diagbak" >nul 2>&1
+echo --- 4) X16RS GPU benchmark, 16 rounds per nonce ---
+for %%D in ("%BIN%") do set "BUILD=%%~nxD"
+powershell.exe -NoProfile -NonInteractive -File "%~dp0run-gpu-benchmark.ps1" -Build "%BUILD%"
+if not "%ERRORLEVEL%"=="0" exit /b 1
 
 echo.
 echo --- 5) Report files ---
 echo   %BIN%\diagnose-opencl.json
 echo   %BIN%\diagnose-benchmark.log
 echo.
-echo  FIX duplicate AMD platform (most common gfx1201 issue):
-echo    1. Win+X -^> Device Manager -^> Display adapters
-echo    2. Right-click "AMD Radeon(TM) Graphics" (iGPU, gfx1036) -^> Disable device
-echo    3. Reboot, then re-run this script
-echo  If CL_OUT_OF_RESOURCES: reboot PC, then retry with work_groups=1024.
-echo  If benchmark GPU-only ^> 3 MH/s but live low: check gpu_hashrate in miner-stats.json.
+echo  Check device_ids and platform_id against the OpenCL scan before comparing results.
 
 :done
 echo.

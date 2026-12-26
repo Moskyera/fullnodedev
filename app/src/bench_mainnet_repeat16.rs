@@ -1,30 +1,5 @@
-// bench_mainnet_repeat16.rs
-//
-// ADDITIVE MODULE: does not replace or modify any existing file.
-// Drop-in benchmark that measures GPU block-mining throughput at the SAME
-// X16RS round count the live Hacash mainnet uses (repeat = 16), and prints
-// every raw number a reviewer needs to reproduce/verify the figure:
-//
-//   * x16rs repeat actually executed by the kernel (from block height)
-//   * completed nonce count
-//   * nonce range [start, end)
-//   * summed kernel time (device) and wall-clock time
-//   * CPU-verified batch count (every measured batch is re-hashed on the CPU
-//     with x16rs::block_hash and byte-compared to the GPU result)
-//   * raw hashrate (nonces/s) at repeat=16
-//   * a back-to-back repeat=1 measurement + the repeat16:repeat1 ratio,
-//     so the two numbers can be compared directly instead of guessed at.
-//
-// Why this exists:
-//   The stock auto-tune benchmark (poworker::bench_block_hps) intentionally
-//   measures at height = 1, i.e. x16rs repeat = 1, to keep tuning fast. That
-//   is a legitimate *relative* signal for picking work_groups/unit_size, but
-//   the resulting MH/s is NOT comparable to mainnet, where every nonce runs
-//   the x16rs chain 16 times (see x16rs/opencl/x16rs.cl: `for r < x16rs_repeat`
-//   and x16rs/src/block.rs: `repeat = min(16, height/50000 + 1)`).
-//   This module produces the apples-to-apples, mainnet-representative number.
-//
-// See INTEGRATION.md for the two-line, fully reversible wiring.
+// Offline OpenCL benchmark. Count completed, full 16-round HAC hashes only.
+// Recompute the best nonce of every dispatch on the CPU before reporting a rate.
 
 #[cfg(feature = "ocl")]
 use std::time::{Duration, Instant};
@@ -33,10 +8,6 @@ use std::time::{Duration, Instant};
 /// 800_000 / 50_000 + 1 = 17 -> clamped to 16 by x16rs::block_hash_repeat.
 #[cfg(any(feature = "ocl", feature = "cuda", test))]
 pub const MAINNET_REPEAT16_HEIGHT: u64 = 800_000;
-
-/// A height whose block_hash_repeat is 1 (matches the stock auto-tune).
-#[cfg(any(feature = "ocl", feature = "cuda", test))]
-pub const REPEAT1_HEIGHT: u64 = 1;
 
 #[cfg(feature = "ocl")]
 const WARMUP_BATCHES: u32 = 3;
@@ -57,7 +28,7 @@ pub struct RepeatBenchReport {
     pub cpu_verified_batches: u32,
     pub kernel_seconds: f64,
     pub wall_seconds: f64,
-    /// nonces per second, computed from summed kernel time.
+    /// Complete hashes per wall-clock second, including CPU verification.
     pub nonces_per_sec: f64,
 }
 
@@ -72,8 +43,8 @@ impl RepeatBenchReport {
              nonce range      : [{start}, {end})  ({total} nonces completed)\n  \
              measured batches : {mb}\n  \
              CPU-verified     : {cv}/{mb} batches (GPU best-nonce re-hashed with x16rs::block_hash, byte-equal)\n  \
-             kernel time      : {kt:.3}s (device, summed)\n  \
-             wall time        : {wt:.3}s\n  \
+             dispatch time    : {kt:.3}s (host timing, summed)\n  \
+             wall time        : {wt:.3}s (including verification)\n  \
              hashrate         : {rate}  @ repeat={repeat}",
             height = self.height,
             repeat = self.repeat,
@@ -144,11 +115,10 @@ pub fn cpu_verify_batch(
     Ok(())
 }
 
-/// Run one instrumented measurement at a fixed height (=> fixed x16rs repeat).
+/// Run at the mainnet round count, with the matching height encoded in the header.
 #[cfg(feature = "ocl")]
-pub fn measure_at_height(
+fn measure_repeat16(
     opencl: &crate::opencl_gpu::OpenCLResources,
-    height: u64,
     workgroups: u32,
     localsize: u32,
     unitsize: u32,
@@ -157,8 +127,14 @@ pub fn measure_at_height(
     use field::Serialize;
     use protocol::block::BlockIntro;
 
+    let height = MAINNET_REPEAT16_HEIGHT;
     let repeat = x16rs::block_hash_repeat(height) as u32;
-    let block_intro = BlockIntro::default().serialize();
+    if repeat != 16 {
+        return Err("benchmark requires 16 rounds".into());
+    }
+    let mut intro = BlockIntro::default();
+    intro.head.height = height.into();
+    let block_intro = intro.serialize();
 
     let batch_u64 = (workgroups as u64)
         .saturating_mul(localsize as u64)
@@ -231,7 +207,7 @@ pub fn measure_at_height(
     if kernel_seconds <= 0.0 {
         return Err("zero measured kernel time".to_string());
     }
-    let nonces_per_sec = total_nonces as f64 / kernel_seconds;
+    let nonces_per_sec = total_nonces as f64 / wall_seconds;
 
     Ok(RepeatBenchReport {
         height,
@@ -248,12 +224,10 @@ pub fn measure_at_height(
     })
 }
 
-/// Initialize OpenCL from raw config values and run BOTH a mainnet repeat=16
-/// measurement and a repeat=1 measurement back-to-back on the same device and
-/// the same tuned launch config, then print a full, reproducible report.
+/// Initialize a single OpenCL device and report full 16-round hashes.
 #[cfg(feature = "ocl")]
 #[allow(clippy::too_many_arguments)]
-pub fn run_repeat_comparison(
+pub fn run_repeat16(
     opencldir: &String,
     platformid: &u32,
     deviceids: &String,
@@ -294,56 +268,16 @@ pub fn run_repeat_comparison(
     let opencl = &resources[0];
 
     let seconds = seconds.max(15);
-    let r16 = measure_at_height(
-        opencl,
-        MAINNET_REPEAT16_HEIGHT,
-        *workgroups,
-        *localsize,
-        *unitsize,
-        seconds,
-    );
-    let r1 = measure_at_height(
-        opencl,
-        REPEAT1_HEIGHT,
-        *workgroups,
-        *localsize,
-        *unitsize,
-        seconds,
-    );
-
+    let r16 = measure_repeat16(opencl, *workgroups, *localsize, *unitsize, seconds);
     wlogln!("\n================ REPEAT-16 (MAINNET) ================");
     match &r16 {
         Ok(rep) => wlogln!("{}", rep.render()),
         Err(e) => wlogln!("  REJECTED: {e}"),
     }
-    wlogln!("\n================ REPEAT-1  (auto-tune reference) ====");
-    match &r1 {
-        Ok(rep) => wlogln!("{}", rep.render()),
-        Err(e) => wlogln!("  REJECTED: {e}"),
-    }
-
-    if let (Ok(a), Ok(b)) = (&r16, &r1) {
-        if a.nonces_per_sec > 0.0 {
-            let ratio = b.nonces_per_sec / a.nonces_per_sec;
-            wlogln!("\n================ SUMMARY ============================");
-            wlogln!(
-                "  repeat=1  : {}\n  repeat=16 : {}\n  ratio     : {:.2}x  (expected ~16x; the repeat=1 figure is NOT a mainnet rate)",
-                fmt_rate(b.nonces_per_sec),
-                fmt_rate(a.nonces_per_sec),
-                ratio
-            );
-            wlogln!(
-                "  On the live 16-round mainnet, THIS rig produces {} of block hashes.",
-                fmt_rate(a.nonces_per_sec)
-            );
-        }
-    }
     wlogln!("====================================================");
 }
 
-/// Optional zero-touch trigger: if HACASH_REPEAT16_BENCH_SECONDS is set to a
-/// positive integer, run the comparison and return true (caller should exit).
-/// This lets you wire the module with a single `if ... { return; }` line.
+/// When explicitly requested, exit after benchmarking, even on invalid input.
 #[cfg(feature = "ocl")]
 pub fn run_from_env(
     opencldir: &String,
@@ -353,14 +287,15 @@ pub fn run_from_env(
     localsize: &u32,
     unitsize: &u32,
 ) -> bool {
-    let Ok(raw) = std::env::var("HACASH_REPEAT16_BENCH_SECONDS") else {
+    let Some(raw) = std::env::var_os("HACASH_REPEAT16_BENCH_SECONDS") else {
         return false;
     };
-    let secs: u64 = raw.trim().parse().unwrap_or(0);
-    if secs == 0 {
-        return false;
+    let secs: u64 = raw.to_string_lossy().trim().parse().unwrap_or(0);
+    if !(1..=86400).contains(&secs) {
+        wlogerr!("[repeat16] Set a duration of 1 to 86400 seconds. Mining was not started.");
+        return true;
     }
-    run_repeat_comparison(
+    run_repeat16(
         opencldir, platformid, deviceids, workgroups, localsize, unitsize, secs,
     );
     true
@@ -375,6 +310,10 @@ pub fn run_from_env(
     _localsize: &u32,
     _unitsize: &u32,
 ) -> bool {
+    if std::env::var_os("HACASH_REPEAT16_BENCH_SECONDS").is_some() {
+        wlogerr!("[repeat16] Requires an OpenCL worker. Mining was not started.");
+        return true;
+    }
     false
 }
 
@@ -385,11 +324,6 @@ mod tests {
     #[test]
     fn mainnet_height_yields_repeat_16() {
         assert_eq!(x16rs::block_hash_repeat(MAINNET_REPEAT16_HEIGHT), 16);
-    }
-
-    #[test]
-    fn reference_height_yields_repeat_1() {
-        assert_eq!(x16rs::block_hash_repeat(REPEAT1_HEIGHT), 1);
     }
 
     #[test]

@@ -60,8 +60,8 @@ bid_step = 0.5
   `0.0001` is the smallest step the auto-bidder accepts. Do not use the
   `mantissa:unit` form (`1:244`) here.
 - Keep `not_find_nodes = false` and real `boots` so you are on **live** mainnet.
-  With `not_find_nodes = true` the node builds an isolated chain from height 0,
-  X16RS runs at repeat = 1, and the MH/s you see is about 16x the real rate.
+  At early isolated-chain heights the HAC panel withholds rates until
+  the block workload reaches 16 rounds. Use the offline benchmark below.
 
 ## 2. HAC GPU miner (poworker)
 
@@ -112,7 +112,7 @@ diaworker.exe
 | | Local (`not_find_nodes=true`) | Mainnet |
 |--|-------------------------------|---------|
 | Chain | Fresh / isolated | Live peers |
-| X16RS rounds | repeat = 1 (inflated MH/s) | repeat = 16 (real) |
+| HAC rate | Hidden at early heights | Complete 16-round hashes per second |
 | Diamond PoW | Same 10-zero rule | Same |
 | Practical finds | Easier if chain empty | Hard - real network |
 

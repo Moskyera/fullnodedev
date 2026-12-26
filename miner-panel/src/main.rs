@@ -983,7 +983,9 @@ impl MinerApp {
         self.benchmark_config_backup = Some(backup);
         mining_control::clear_worker_stats(&mut self.stats, &self.stats_path);
         let mut cmd = Command::new(&self.poworker_path);
-        cmd.current_dir(&self.work_dir);
+        cmd.current_dir(&self.work_dir)
+            .arg(&self.config_path)
+            .env_remove("HACASH_REPEAT16_BENCH_SECONDS");
         match Self::spawn_worker_with_logs(&mut cmd) {
             Ok((child, rx)) => {
                 self.benchmark_child = Some(child);

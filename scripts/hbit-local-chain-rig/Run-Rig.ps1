@@ -20,8 +20,8 @@ behaviour is byte-identical by construction.
 
 MEASURED, NOT ESTIMATED
 --------------------------------------------------------------------------------
-One full run of this script, AMD RX 9070 XT at 294-307 MH/s (x16rs repeat=1),
--TargetTimeSecs 455, from genesis. Times are the chain's own block timestamps
+One private-chain run with -TargetTimeSecs 455, from genesis.
+These early blocks cannot measure mainnet speed. Times are the chain's own block timestamps
 relative to height 1, so they are reproducible from the chain afterwards:
 
     22 bits   height  14   t+    5s     (the ASERT anchor, fixed constant)
@@ -84,7 +84,7 @@ param(
 
     # [mint] each_block_target_time. THE knob. Run the planner to pick it:
     #   cargo run --release -p hbit-pool --example testnet_rig_plan -- <MH/s>
-    # 455 puts the equilibrium at ~37 bits for ~300 MH/s at x16rs repeat=1.
+    # 455 is the private-chain fixture default. Do not extrapolate mainnet speeds.
     [int] $TargetTimeSecs = 455,
 
     # Stop as soon as the chain reaches this many network leading-zero bits.
