@@ -3,6 +3,7 @@ mod config;
 mod connect;
 mod currency;
 mod dashboard;
+mod db1;
 mod fleet;
 mod fonts;
 mod hacash_config;
@@ -508,7 +509,11 @@ impl MinerApp {
     }
 
     fn t(&self) -> Strings {
-        strings(self.lang)
+        let mut t = strings(self.lang);
+        if self.official_full() {
+            self.db1_labels(&mut t);
+        }
+        t
     }
 
     fn cpu_label(&self, idx: usize) -> &str {
@@ -1216,6 +1221,31 @@ impl MinerApp {
             }
         };
         self.connect = normalized_connect;
+        if self.official_full()
+            && self.connect_mode == ConnectMode::Pool
+            && connect::is_local_connect(&self.connect)
+            && connect_port(&self.connect) == Some(8080)
+        {
+            self.status_msg = if self.mining_kind == MiningKind::Hacd {
+                self.db1_diamond_notice()
+            } else if self.lang == Lang::El {
+                "Επίλεξε τον τοπικό κόμβο για το 127.0.0.1:8080."
+            } else {
+                "Choose the local node for 127.0.0.1:8080."
+            }
+            .into();
+            return false;
+        }
+        if self.managed_db1() {
+            if self.mining_kind == MiningKind::Hacd {
+                self.status_msg = self.db1_diamond_notice().to_owned();
+                return false;
+            }
+            if self.connect != SOLO_DEFAULT {
+                self.status_msg = format!("DB1 · RPC {SOLO_DEFAULT}");
+                return false;
+            }
+        }
         let wallet_check = match self.mining_kind {
             MiningKind::Hac => validate_wallet(&self.wallet),
             MiningKind::Hacd => validate_hacd_wallet(&self.wallet),
@@ -1232,7 +1262,7 @@ impl MinerApp {
             };
             return false;
         }
-        if self.mining_kind == MiningKind::Hacd {
+        if self.mining_kind == MiningKind::Hacd && !self.official_full() {
             // The node refuses a blank password AND the publicly known "123456"
             // (its private key is public). Catching both here keeps the user in
             // the panel with a readable message instead of a startup panic.
@@ -1245,7 +1275,7 @@ impl MinerApp {
                 return false;
             }
         }
-        if self.mining_kind == MiningKind::Hacd {
+        if self.mining_kind == MiningKind::Hacd && !self.official_full() {
             if let Err(e) = validate_diamond_settings(&self.diamond_settings()) {
                 self.status_msg = e;
                 return false;
@@ -1271,6 +1301,26 @@ impl MinerApp {
             None
         };
         save_mining_kind(&self.work_dir, self.mining_kind);
+        if self.official_full() && self.connect_mode == ConnectMode::Pool {
+            // External work is configured at its source. Never save a pool
+            // address or a remote node's bidding credentials into DB1.
+            let (path, result) = match self.mining_kind {
+                MiningKind::Hac => (
+                    &self.config_path,
+                    write_poworker_config(&self.config_path, &s),
+                ),
+                MiningKind::Hacd => (
+                    &self.dia_config_path,
+                    write_diaworker_config(&self.dia_config_path, &s),
+                ),
+            };
+            if let Err(error) = result {
+                self.status_msg = format!("{} {error}", t.save_error_prefix);
+                return false;
+            }
+            self.status_msg = format!("{} {}", t.saved_prefix, path.display());
+            return true;
+        }
         match self.mining_kind {
             MiningKind::Hac => {
                 if let Err(e) = write_poworker_config(&self.config_path, &s) {

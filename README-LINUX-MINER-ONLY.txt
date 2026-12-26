@@ -2,7 +2,7 @@ HAC Miner - WORKERS ONLY (Linux x86_64)
 By Mosky
 =======================================
 
-FOR: You already run the Hacash fullnode with miner RPC on 127.0.0.1:8080.
+FOR: You have a compatible pool or an existing node with mining RPC enabled.
 This archive does not include the fullnode.
 
 CHECK THE DOWNLOAD BEFORE YOU RUN IT
@@ -26,13 +26,14 @@ QUICK START
 2. Open a terminal in the extracted folder.
 3. Run: ./SETUP-LINUX.sh
    If the file is not executable, run: bash SETUP-LINUX.sh
-4. Enter your public reward address starting with 1. Never enter a private
+4. Choose your pool or existing mining node and check its address and port.
+   Enter your public reward address starting with 1. Never enter a private
    key. Check your hardware and settings before pressing Start.
 
 HAC on GPU uses OpenCL. Detection and Auto Tune happen in the panel.
 HAC on CPU uses poworker-cpu without OpenCL. Select No GPU and at least one
 CPU thread. Both HAC workers read poworker.config.ini.
-HACD is CPU/fullnode mining and never uses OpenCL.
+HACD uses CPU and requires a compatible external node with bidding configured.
 
 The setup can install standard Ubuntu/Debian libraries. For GPU mining,
 install the OpenCL driver supplied for your GPU. Verify it with: ./list_opencl

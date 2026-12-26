@@ -110,6 +110,7 @@ pub(super) struct PendingStart {
     /// In flight sync probe. One at a time: `probe` does three blocking HTTP
     /// requests and the UI thread must never wait on them.
     sync_rx: Option<Receiver<Option<crate::node_sync::SyncStatus>>>,
+    db1_rx: Option<Receiver<Result<crate::db1::State, crate::db1::Problem>>>,
     next_sync_probe: Instant,
     /// In flight work probe, and when to give up waiting for work.
     work_rx: Option<Receiver<crate::node_sync::WorkReadiness>>,
@@ -216,9 +217,12 @@ impl MinerApp {
         }
     }
 
-    fn begin_solo_start(&mut self, worker_path: PathBuf) {
+    pub(super) fn begin_solo_start(&mut self, worker_path: PathBuf) {
         let work_dir = self.work_dir.clone();
         let connect = self.connect.clone();
+        let official = self.managed_db1();
+        self.sync_status = None;
+        self.last_worker_log.clear();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let thread_cancel = Arc::clone(&cancel_flag);
         let (tx, rx) = mpsc::channel();
@@ -232,8 +236,12 @@ impl MinerApp {
                 if thread_cancel.load(Ordering::Acquire) {
                     return;
                 }
-                let hacash = platform::find_fullnode(&work_dir);
-                if !hacash.exists() {
+                let hacash = if official {
+                    crate::db1::binary(&work_dir)
+                } else {
+                    platform::find_fullnode(&work_dir)
+                };
+                if !hacash.is_file() {
                     let _ = tx.send(FullnodeSetupResult::MissingBinary(hacash));
                     return;
                 }
@@ -246,7 +254,11 @@ impl MinerApp {
                     return;
                 } else {
                     let mut cmd = Command::new(&hacash);
-                    cmd.current_dir(&work_dir);
+                    if official {
+                        crate::db1::configure(&mut cmd, &work_dir);
+                    } else {
+                        cmd.current_dir(&work_dir);
+                    }
                     match MinerApp::spawn_worker_with_logs(&mut cmd) {
                         Ok((child, log_rx)) => FullnodeSetupResult::Waiting {
                             fullnode_child: Some(child),
@@ -281,6 +293,7 @@ impl MinerApp {
                     cancel_flag,
                     phase: StartPhase::NodeUp,
                     sync_rx: None,
+                    db1_rx: None,
                     next_sync_probe: Instant::now(),
                     work_rx: None,
                     next_work_probe: Instant::now(),
@@ -369,6 +382,10 @@ impl MinerApp {
         }
 
         match pending.phase {
+            StartPhase::Syncing if self.managed_db1() => {
+                self.poll_db1_start(pending);
+                return;
+            }
             StartPhase::Syncing => {
                 self.poll_node_sync(pending);
                 return;
@@ -391,6 +408,7 @@ impl MinerApp {
                     // success. Wait for the chain before starting the worker.
                     pending.phase = StartPhase::Syncing;
                     pending.next_sync_probe = Instant::now();
+                    pending.work_deadline = now + WORK_GATE_TIMEOUT;
                     self.pending_start = Some(pending);
                     return;
                 }
@@ -432,6 +450,7 @@ impl MinerApp {
                     // skipped on exactly this path.
                     pending.phase = StartPhase::Syncing;
                     pending.next_sync_probe = now;
+                    pending.work_deadline = now + WORK_GATE_TIMEOUT;
                     self.pending_start = Some(pending);
                     return;
                 }
@@ -467,6 +486,7 @@ impl MinerApp {
     }
 
     pub(super) fn stop_mining(&mut self) {
+        self.sync_status = None;
         self.cancel_opencl_probe();
         if let Some(pending) = self.pending_start.take() {
             pending.cancel_flag.store(true, Ordering::Release);
@@ -682,8 +702,90 @@ impl MinerApp {
         self.pending_start = Some(pending);
     }
 
-    /// The chain is caught up. Last question before the worker starts: will the
-    /// node serve it any work?
+    /// The official node can take hours to sync. Healthy progress extends the
+    /// probe deadline. Neither a timeout nor a refusal ever starts the worker.
+    fn poll_db1_start(&mut self, mut pending: PendingStart) {
+        use crate::db1::{Problem, State};
+        let now = Instant::now();
+        let el = self.lang == crate::Lang::El;
+        if let Some(rx) = pending.db1_rx.take() {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.sync_status = None;
+                    pending.next_sync_probe = now + SYNC_PROBE_INTERVAL;
+                    match result {
+                        Ok(State::Ready) => {
+                            self.launch_worker(pending.worker_path);
+                            return;
+                        }
+                        Ok(State::Waiting(height, peers)) => {
+                            pending.work_deadline = now + WORK_GATE_TIMEOUT;
+                            self.status_msg = if el {
+                                format!(
+                                    "DB1 · Ύψος {height} · Συνδέσεις {peers} · Αναμονή δικτύου…"
+                                )
+                            } else {
+                                format!(
+                                    "DB1 · Height {height} · Peers {peers} · Waiting for network…"
+                                )
+                            };
+                        }
+                        Ok(State::Syncing(sync, peers)) => {
+                            pending.work_deadline = now + WORK_GATE_TIMEOUT;
+                            self.status_msg = if el {
+                                format!(
+                                    "DB1 · Συγχρονισμός · Ύψος {} · Συνδέσεις {peers}",
+                                    sync.height
+                                )
+                            } else {
+                                format!("DB1 · Syncing · Height {} · Peers {peers}", sync.height)
+                            };
+                            self.sync_status = Some(sync);
+                        }
+                        Ok(State::Warmup) => {
+                            pending.next_sync_probe = now + WORK_PROBE_INTERVAL;
+                            self.status_msg = self.t().node_warmup.to_string();
+                        }
+                        Err(Problem::Unavailable) => {
+                            self.status_msg = Problem::Unavailable.message(el).into()
+                        }
+                        Err(problem) => {
+                            self.status_msg = problem.message(el).into();
+                            return;
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => pending.db1_rx = Some(rx),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    pending.next_sync_probe = now + SYNC_PROBE_INTERVAL
+                }
+            }
+        }
+        if now >= pending.work_deadline {
+            self.sync_status = None;
+            self.status_msg = Problem::Template.message(el).into();
+            return;
+        }
+        if pending.db1_rx.is_none() && now >= pending.next_sync_probe {
+            let connect = self.connect.clone();
+            let reward = self.wallet.trim().to_owned();
+            let (tx, rx) = mpsc::channel();
+            if thread::Builder::new()
+                .name("db1-readiness".into())
+                .spawn(move || {
+                    let _ = tx.send(crate::db1::probe(&connect, &reward));
+                })
+                .is_ok()
+            {
+                pending.db1_rx = Some(rx);
+            } else {
+                pending.next_sync_probe = now + SYNC_PROBE_INTERVAL;
+            }
+        }
+        self.pending_start = Some(pending);
+    }
+
+    /// The legacy node is caught up. Ask if it can serve work yet.
     fn enter_work_gate(&mut self, mut pending: PendingStart) {
         let now = Instant::now();
         pending.phase = StartPhase::WorkGate;

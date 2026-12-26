@@ -34,7 +34,10 @@ impl MinerApp {
             ("RPC", connect::normalize_connect(&self.connect).is_ok()),
             (t.dash_detail_wallet, wallet.is_ok()),
         ];
-        if diamonds {
+        let unsupported = diamonds && self.managed_db1();
+        if unsupported {
+            checks.push(("DB1 · HACD", false));
+        } else if diamonds && !self.official_full() {
             checks.push((
                 t.step_bid_title,
                 hacash_config::validate_bid_password(&self.bid_password).is_ok()
@@ -42,7 +45,9 @@ impl MinerApp {
             ));
         }
         let count = checks.iter().filter(|(_, ok)| *ok).count();
-        let hint = if !worker.is_file() {
+        let hint = if unsupported {
+            self.db1_diamond_notice()
+        } else if !worker.is_file() {
             if diamonds {
                 t.diaworker_not_found
             } else {
@@ -84,6 +89,10 @@ impl MinerApp {
             } else {
                 "Check the HACD bid password and amounts."
             }
+        } else if self.managed_db1() && el {
+            "DB1 · Στην εκκίνηση ελέγχονται το κύριο δίκτυο, οι συνδέσεις, ο συγχρονισμός και η διεύθυνση ανταμοιβής."
+        } else if self.managed_db1() {
+            "DB1 · Start checks mainnet, peers, sync and the actual mining reward address."
         } else if el {
             "Τοπικοί έλεγχοι μόνο. Η σύνδεση και η παροχή εργασίας δεν έχουν επιβεβαιωθεί."
         } else {

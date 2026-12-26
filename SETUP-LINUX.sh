@@ -18,8 +18,8 @@ echo "============================================"
 echo
 
 required=(poworker poworker-cpu diaworker list_opencl diagnose_opencl miner-panel)
-if [[ -f "$SCRIPT_DIR/hacash" ]]; then
-  required+=(hacash)
+if [[ -f "$SCRIPT_DIR/fullnode" ]]; then
+  required+=(fullnode)
   package_kind="full"
 else
   package_kind="miner-only"
@@ -69,15 +69,15 @@ for f in poworker.config.ini diaworker.config.ini; do
   fi
 done
 
-if [[ "$package_kind" == "full" && ! -f hacash.config.ini ]]; then
-  cp hacash.config.ini.example hacash.config.ini
-  echo "[CREATED] hacash.config.ini"
+if [[ "$package_kind" == "full" && ! -f hacash-db1.ini ]]; then
+  cp hacash-db1.ini.example hacash-db1.ini
+  echo "[CREATED] hacash-db1.ini"
 fi
 
 # Mining/fullnode configs may contain private keys or remote RPC credentials.
 config_files=(poworker.config.ini diaworker.config.ini)
-if [[ -f hacash.config.ini ]]; then
-  config_files+=(hacash.config.ini)
+if [[ -f hacash-db1.ini ]]; then
+  config_files+=(hacash-db1.ini)
 fi
 chmod 600 "${config_files[@]}"
 
@@ -184,7 +184,7 @@ echo "============================================"
 echo " Setup complete"
 echo "============================================"
 echo "HAC  : OpenCL GPU with Auto Tune, or No GPU for CPU-only mining"
-echo "HACD : CPU/fullnode mining; OpenCL is not used"
+echo "HACD : Requires a separate compatible diamond mining node."
 echo "Use a public reward address starting with 1. Never enter a private key."
 echo "Fleet: enable LAN sharing in Settings on remote miners"
 echo

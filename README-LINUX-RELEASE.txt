@@ -4,6 +4,14 @@ By Mosky
 
 FOR: A new Ubuntu/Debian PC. Fullnode, miners and panel are included.
 
+MAINNET DB1
+-----------
+Extract to a new folder. Start the bundled fullnode using the panel.
+Use hacash-db1.ini and its separate hacash_mainnet_db1 data. Keep the
+node API on 127.0.0.1:8080. Never copy a DB8 directory or its legacy INI.
+Wait for the tip to synchronize and check your public reward address.
+The full node is built from hacash/fullnode a22f762 (Hacash 1.4.1).
+
 CHECK THE DOWNLOAD BEFORE YOU RUN IT
 ------------------------------------
 These binaries can hold mining rewards and wallet keys. Every release is signed
@@ -31,7 +39,7 @@ QUICK START
 HAC on GPU uses OpenCL. Detection and Auto Tune happen in the panel.
 HAC on CPU uses poworker-cpu without OpenCL. Select No GPU and at least one
 CPU thread. Both HAC workers read poworker.config.ini.
-HACD is CPU/fullnode mining and never uses OpenCL.
+HACD requires a separate compatible diamond mining node.
 
 IMPORTANT GPU DRIVER NOTE
 -------------------------

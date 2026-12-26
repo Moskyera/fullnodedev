@@ -59,8 +59,11 @@ jobs:
       - name: Build HAC OpenCL tools
         run: cargo build --locked --release --features ocl --bin poworker --bin list_opencl --bin diagnose_opencl
 
+      - name: Stage verified upstream Hacash 1.4.1 DB1 node
+        run: python scripts/mainnet-node/stage.py
+
       - name: Build CPU-only HACD worker and fullnode
-        run: cargo build --locked --release --bin hacash --bin diaworker --bin poworker-cpu
+        run: cargo build --locked --release --bin diaworker --bin poworker-cpu
 
       - name: Verify Windows HACD binaries are CPU-only
         shell: pwsh
@@ -95,7 +98,7 @@ jobs:
             throw "dumpbin.exe not found. HACD must be proven CPU-only before release, so this build stops rather than shipping unverified binaries."
           }
           Write-Host "using $($dumpbin.FullName)"
-          foreach ($binary in @("hacash.exe", "diaworker.exe", "poworker-cpu.exe")) {
+          foreach ($binary in @("fullnode.exe", "diaworker.exe", "poworker-cpu.exe")) {
             $binaryPath = Join-Path "$env:GITHUB_WORKSPACE\target\release" $binary
             $dependencies = (& $dumpbin.FullName /DEPENDENTS $binaryPath | Out-String)
             if ($LASTEXITCODE -ne 0) { throw "dumpbin failed for $binary" }
@@ -174,15 +177,15 @@ jobs:
               "PRESETS-INDEX.txt", "START-MINER-PANEL.bat", "LIST-OPENCL.bat", "VERSION.txt"
             )
             $isFull = $zip.Name -like "hacash-miner-full-windows-x64*"
-            if ($isFull) { $required += @("hacash.exe", "SETUP.bat", "README-RELEASE.txt") }
+            if ($isFull) { $required += @("fullnode.exe", "hacash-db1.ini.example", "SETUP.bat", "README-RELEASE.txt") }
             else { $required += @("SETUP-MINER.bat", "README-MINER-ONLY.txt") }
             foreach ($file in $required) {
               if (-not (Test-Path -LiteralPath (Join-Path $stage $file) -PathType Leaf)) {
                 throw "$($zip.Name) missing $file"
               }
             }
-            if (-not $isFull -and (Test-Path -LiteralPath (Join-Path $stage "hacash.exe"))) {
-              throw "Miner-only ZIP unexpectedly contains hacash.exe"
+            if (-not $isFull -and (Test-Path -LiteralPath (Join-Path $stage "fullnode.exe"))) {
+              throw "Miner-only ZIP unexpectedly contains fullnode.exe"
             }
             $kernels = @(Get-ChildItem -LiteralPath (Join-Path $stage "x16rs\opencl") -Filter "*.cl" -File)
             if ($kernels.Count -ne 25) { throw "$($zip.Name) has $($kernels.Count) kernels, expected 25" }
@@ -233,11 +236,14 @@ jobs:
             libudev-dev xvfb xauth \
             libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 libegl1
 
+      - name: Stage verified upstream Hacash 1.4.1 DB1 node
+        run: python scripts/mainnet-node/stage.py
+
       - name: Build miners and fullnode
         run: |
           cargo build --locked --release --features ocl \
             --bin poworker --bin list_opencl --bin diagnose_opencl
-          cargo build --locked --release --bin hacash --bin diaworker --bin poworker-cpu
+          cargo build --locked --release --bin diaworker --bin poworker-cpu
 
       - name: Build and test miner panel, public pool and payout pool
         run: |
@@ -260,14 +266,14 @@ jobs:
 
       - name: Verify linked Linux libraries
         run: |
-          for binary in hacash poworker poworker-cpu diaworker list_opencl diagnose_opencl miner-panel; do
+          for binary in fullnode poworker poworker-cpu diaworker list_opencl diagnose_opencl miner-panel; do
             test -x "target/release/$binary"
             if ldd "target/release/$binary" | grep -q 'not found'; then
               ldd "target/release/$binary"
               exit 1
             fi
           done
-          for binary in hacash diaworker poworker-cpu; do
+          for binary in fullnode diaworker poworker-cpu; do
             if ldd "target/release/$binary" | grep -qi opencl; then
               echo "$binary must not depend on libOpenCL"
               exit 1
@@ -322,7 +328,7 @@ jobs:
             kernels=("$package"/x16rs/opencl/*.cl)
             test "${#kernels[@]}" -eq 25
           done
-          test ! -f "$only/hacash"
+          test ! -f "$only/fullnode"
           test -x "$full/SETUP-LINUX.sh"
           test -x "$only/START-MINER-PANEL.sh"
           test -f "$full/PRESETS-INDEX.txt"
@@ -331,13 +337,13 @@ jobs:
           dia_presets=("$full"/presets/diaworker/*.ini)
           test "${#pow_presets[@]}" -eq 23
           test "${#dia_presets[@]}" -eq 23
-          cmp mainnet-configs/hacash.config.mainnet.ini "$full/hacash.config.ini.example"
+          cmp mainnet-configs/hacash-db1.ini.example "$full/hacash-db1.ini.example"
 
           HACASH_SETUP_NO_LAUNCH=1 bash "$full/SETUP-LINUX.sh" --no-launch </dev/null
           HACASH_SETUP_NO_LAUNCH=1 bash "$only/SETUP-LINUX.sh" --no-launch </dev/null
           test "$(stat -c '%a' "$full/poworker.config.ini")" = 600
           test "$(stat -c '%a' "$full/diaworker.config.ini")" = 600
-          test "$(stat -c '%a' "$full/hacash.config.ini")" = 600
+          test "$(stat -c '%a' "$full/hacash-db1.ini")" = 600
           test "$(stat -c '%a' "$only/poworker.config.ini")" = 600
           test "$(stat -c '%a' "$only/diaworker.config.ini")" = 600
 
@@ -477,7 +483,7 @@ jobs:
             The release tests submit one simulated CPU result from each extracted
             package to a local fixture. No live mining is performed by these tests.
             Auto Tune supports one selected GPU per poworker config; use separate instances/configs for heterogeneous GPUs.
-            HACD is CPU/fullnode mining and does not use OpenCL.
+            Full includes the Hacash 1.4.1 DB1 node for solo HAC. Use a fresh folder and start from the panel. Never reuse DB8 data. HACD requires an external compatible diamond mining node.
             Miner Fleet combines multiple LAN Windows/Linux panels in one dashboard.
 
             Linux still requires the GPU vendor's OpenCL driver. For AMD Radeon,

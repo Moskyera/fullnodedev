@@ -4,6 +4,14 @@ By Mosky
 
 FOR: Clean PC — everything in one ZIP
 
+MAINNET DB1
+-----------
+Extract to a new folder. Start the bundled fullnode using the panel.
+Use hacash-db1.ini and its separate hacash_mainnet_db1 data. Keep the
+node API on 127.0.0.1:8080. Never copy a DB8 directory or its legacy INI.
+Wait for the tip to synchronize and check your public reward address.
+The full node is built from hacash/fullnode a22f762 (Hacash 1.4.1).
+
 CHECK THE DOWNLOAD BEFORE YOU RUN IT
 ------------------------------------
 These binaries can hold mining rewards and wallet keys. Every release is signed
@@ -26,13 +34,13 @@ QUICK START
 3. Open miner-panel.exe and choose:
    - HAC: OpenCL GPU is detected automatically; Auto Tune is available.
    - HAC on CPU: select No GPU and at least one CPU thread.
-   - HACD: CPU/full-node mining; choose CPU threads (OpenCL is not used).
+   - HACD requires a separate compatible diamond mining node.
 4. Enter your public reward address starting with 1. Never enter a private
    key. Check your settings before pressing Start.
 
 INCLUDED
 --------
-  hacash.exe       Fullnode (solo RPC port 8080)
+  fullnode.exe       Fullnode (solo RPC port 8080)
   miner-panel.exe  GUI setup + dashboard
   poworker.exe     HAC block miner
   poworker-cpu.exe HAC CPU worker without OpenCL, using poworker.config.ini
@@ -51,7 +59,7 @@ The dashboard totals hashrate, online panels, power and daily cost. The LAN API 
 
 ALREADY HAVE FULLNODE?
 ----------------------
-Download hacash-miner-only-windows-x64*.zip (smaller, no hacash.exe)
+Download hacash-miner-only-windows-x64*.zip (smaller, no fullnode.exe)
 
 REQUIREMENTS
 ------------

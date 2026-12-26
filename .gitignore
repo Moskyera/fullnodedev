@@ -113,6 +113,8 @@ hacash_*
 deploy/secrets/
 
 *.exe
+/dist-mainnet/
+__pycache__/
 *_ubuntu
 *_windows
 

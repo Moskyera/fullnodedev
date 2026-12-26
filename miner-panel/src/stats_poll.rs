@@ -370,7 +370,11 @@ impl MinerApp {
             return;
         }
         if let Some((worker, _)) = self.restart_worker.take() {
-            self.launch_worker(worker);
+            if self.managed_db1() {
+                self.begin_solo_start(worker);
+            } else {
+                self.launch_worker(worker);
+            }
         }
     }
 

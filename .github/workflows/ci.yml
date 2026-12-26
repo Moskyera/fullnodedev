@@ -52,11 +52,14 @@ jobs:
             libudev-dev xvfb xauth \
             libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 libegl1
 
+      - name: Stage verified upstream Hacash 1.4.1 DB1 node
+        run: python scripts/mainnet-node/stage.py
+
       - name: Build miners and fullnode
         run: |
           cargo build --locked --release --features ocl \
             --bin poworker --bin list_opencl --bin diagnose_opencl
-          cargo build --locked --release --bin hacash --bin diaworker --bin poworker-cpu
+          cargo build --locked --release --bin diaworker --bin poworker-cpu
 
       - name: Run complete app OpenCL tests
         run: cargo test --locked -p app --features ocl
@@ -102,7 +105,7 @@ jobs:
 
       - name: Verify linked Linux libraries
         run: |
-          for binary in hacash poworker poworker-cpu diaworker list_opencl diagnose_opencl miner-panel; do
+          for binary in fullnode poworker poworker-cpu diaworker list_opencl diagnose_opencl miner-panel; do
             test -x "target/release/$binary"
             if ldd "target/release/$binary" | grep -q 'not found'; then
               ldd "target/release/$binary"
@@ -113,8 +116,8 @@ jobs:
             echo "diaworker must remain CPU-only and independent of libOpenCL"
             exit 1
           fi
-          if ldd target/release/hacash | grep -qi opencl; then
-            echo "hacash fullnode must remain independent of libOpenCL"
+          if ldd target/release/fullnode | grep -qi opencl; then
+            echo "fullnode must remain independent of libOpenCL"
             exit 1
           fi
 
@@ -147,11 +150,11 @@ jobs:
           dia_presets=("$full"/presets/diaworker/*.ini)
           test "${#pow_presets[@]}" -eq 23
           test "${#dia_presets[@]}" -eq 23
-          cmp mainnet-configs/hacash.config.mainnet.ini "$full/hacash.config.ini.example"
+          cmp mainnet-configs/hacash-db1.ini.example "$full/hacash-db1.ini.example"
           HACASH_SETUP_NO_LAUNCH=1 bash "$full/SETUP-LINUX.sh" --no-launch </dev/null
           test "$(stat -c '%a' "$full/poworker.config.ini")" = 600
           test "$(stat -c '%a' "$full/diaworker.config.ini")" = 600
-          test "$(stat -c '%a' "$full/hacash.config.ini")" = 600
+          test "$(stat -c '%a' "$full/hacash-db1.ini")" = 600
           sed -E -i 's|^connect[[:space:]]*=.*$|connect = pool.example.test:9000|' \
             "$full/poworker.config.ini"
           HACASH_SETUP_NO_LAUNCH=1 bash "$full/SETUP-LINUX.sh" --no-launch </dev/null

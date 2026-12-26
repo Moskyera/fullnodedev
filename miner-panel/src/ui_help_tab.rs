@@ -217,6 +217,16 @@ impl MinerApp {
             card_column(ui, half, STEPS_ROW_H, |ui| {
                 dashboard::card_head(ui, t.help_hacd_title, l.help_hacd_cpu_note, |_ui| {});
                 ui.add_space(13.0);
+                if self.official_full() {
+                    step_line(ui, 1, self.db1_diamond_notice());
+                    step_line(ui, 2, t.help_hacd_step2);
+                    step_line(ui, 3, if self.lang == crate::Lang::El {
+                        "Η διεύθυνση ανταμοιβής και οι προσφορές ρυθμίζονται στον απομακρυσμένο κόμβο."
+                    } else {
+                        "The remote node controls the reward address and bidding."
+                    });
+                    return;
+                }
                 step_line(ui, 1, t.help_hacd_step1);
                 step_line(ui, 2, t.help_hacd_step2);
                 step_line(ui, 3, t.help_hacd_step3);
@@ -245,15 +255,27 @@ impl MinerApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for section in help_options::option_reference(self.lang) {
+                        if self.official_full() && section.title.contains("[diamondminer]") {
+                            continue;
+                        }
+                        let title = if self.official_full() && section.title.contains("[miner]") {
+                            "hacash-db1.ini · [miner] (HAC)"
+                        } else {
+                            section.title
+                        };
                         ui.label(
-                            egui::RichText::new(section.title)
+                            egui::RichText::new(title)
                                 .size(12.5)
                                 .strong()
                                 .color(colors::TEXT),
                         );
                         ui.add_space(5.0);
                         for line in section.lines {
-                            bullet(ui, line);
+                            if self.official_full() && line.starts_with("hacash.exe") {
+                                bullet(ui, "fullnode · Hacash 1.4.1 · DB1");
+                            } else {
+                                bullet(ui, line);
+                            }
                         }
                         ui.add_space(13.0);
                     }
@@ -371,6 +393,9 @@ impl MinerApp {
             &self.config_path
         };
         path_line(ui, "INI", &readable_path(config));
+        if self.official_full() {
+            path_line(ui, "DB1", &readable_path(&self.hacash_config_path));
+        }
     }
 }
 

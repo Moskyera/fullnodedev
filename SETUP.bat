@@ -28,7 +28,7 @@ if not exist "%SCRIPT_AMD%" set "SCRIPT_AMD=%~dp0"
 
 :: --- 1. Check required executables ---
 set "MISSING=0"
-for %%E in (hacash.exe poworker.exe diaworker.exe list_opencl.exe diagnose_opencl.exe miner-panel.exe) do (
+for %%E in (fullnode.exe poworker-cpu.exe poworker.exe diaworker.exe list_opencl.exe diagnose_opencl.exe miner-panel.exe) do (
     if not exist "%BIN%%%E" (
         echo  [MISSING] %%E
         set "MISSING=1"
@@ -91,25 +91,15 @@ powershell -NoProfile -Command ^
   "    $t=$t -replace '(?m)^opencl_dir\s*=.*','opencl_dir = x16rs/opencl/';" ^
   "    Set-Content -Path $p -Value $t -NoNewline}}"
 
-:: --- 4. Fullnode config template ---
-:: Prefer the MAINNET template. The repo-root hacash.config.ini is a local
-:: development config (not_find_nodes = true) and would build an isolated
-:: chain from height 0, where the reported MH/s is about 16x the real rate.
-if not exist "%BIN%hacash.config.ini" (
-    if exist "%~dp0mainnet-configs\hacash.config.mainnet.ini" (
-        copy /Y "%~dp0mainnet-configs\hacash.config.mainnet.ini" "%BIN%hacash.config.ini" >nul
-        echo  [CREATED] hacash.config.ini - from the mainnet template
-    ) else if exist "%~dp0hacash.config.ini" (
-        copy /Y "%~dp0hacash.config.ini" "%BIN%hacash.config.ini" >nul
-        echo  [CREATED] hacash.config.ini - from template
-    ) else (
-        call :write_default_hacash_ini
-        echo  [CREATED] hacash.config.ini - edit wallet in the panel
+:: --- 4. Never load a legacy DB8 profile in the bundled node ---
+if not exist "%BIN%hacash-db1.ini" (
+    if not exist "%BIN%hacash-db1.ini.example" (
+        echo [ERROR] Missing DB1 configuration. Extract the full ZIP again.
+        exit /b 1
     )
-) else (
-    echo  [OK] hacash.config.ini exists.
+    copy /Y "%BIN%hacash-db1.ini.example" "%BIN%hacash-db1.ini" >nul || exit /b 1
+    echo [CREATED] hacash-db1.ini
 )
-echo.
 
 :: --- 5. Visual C++ Redistributable (required for MSVC-built .exe) ---
 set "VCRUNTIME_OK=0"
@@ -177,10 +167,8 @@ echo     2. Settings - pick CPU/GPU and your public reward address starting with
 echo        Never enter a private key. Save your changes.
 echo     3. Start mining (panel can auto-start fullnode)
 echo.
-echo   Solo mining needs hacash.exe running with RPC on port 8080.
-echo   hacash.config.ini ships with the miner OFF and no reward address.
-echo   Before the first run set [miner] reward to YOUR OWN 1... address and
-echo   then set [miner] enable = true, or let the panel do both when you Save.
+echo   Full uses Hacash mainnet 1.4.1 on 127.0.0.1:8080.
+echo   Start it from the panel. Keep DB8 data and settings separate.
 echo.
 
 set /p "LAUNCH=  Open HAC Miner Panel now? [Y/N]: "
@@ -240,45 +228,6 @@ exit /b 0
     echo use_cuda = false
     echo cpu_assist = false
 ) > "%BIN%diaworker.config.ini"
-exit /b 0
-
-:write_default_hacash_ini
-(
-    echo ; Mainnet fullnode config written by SETUP.bat.
-    echo ; Both miners start OFF with no reward address. An address you did not
-    echo ; type yourself would be paid every block reward, permanently.
-    echo ; To mine HAC: uncomment reward with YOUR OWN address, then set
-    echo ; enable = true in [miner]. For HAC and HACD use your public reward
-    echo ; address starting with 1. Never enter a private key.
-    echo ; enable = true with no reward stops the node with a config error.
-    echo ; It never picks an address for you.
-    echo.
-    echo [node]
-    echo name = rust_node
-    echo listen = 3337
-    echo boots = 54.193.49.59:3337, 182.92.163.225:3337, 54.219.80.127:3337
-    echo not_find_nodes = false
-    echo fast_sync = false
-    echo.
-    echo [server]
-    echo enable = true
-    echo listen = 8080
-    echo bind = 127.0.0.1
-    echo diamond_form = true
-    echo.
-    echo [miner]
-    echo enable = false
-    echo ; reward = YOUR_HAC_PUBLIC_ADDRESS
-    echo message = hacashminer
-    echo.
-    echo [diamondminer]
-    echo enable = false
-    echo ; reward = YOUR_HACD_PUBLIC_ADDRESS
-    echo ; bid_password = change-me
-    echo bid_min = 1
-    echo bid_max = 31
-    echo bid_step = 0.5
-) > "%BIN%hacash.config.ini"
 exit /b 0
 
 :install_vcredist

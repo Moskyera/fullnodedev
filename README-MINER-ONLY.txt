@@ -2,7 +2,7 @@ HAC Miner - WORKERS ONLY (Windows x64)
 By Mosky
 ======================================
 
-FOR: You already run hacash.exe fullnode + hacash.config.ini
+FOR: You have a compatible pool or an existing mining node.
 
 CHECK THE DOWNLOAD BEFORE YOU RUN IT
 ------------------------------------
@@ -49,8 +49,7 @@ The dashboard totals hashrate, online panels, power and daily cost. The LAN API 
 
 NOT INCLUDED (you must have these)
 ----------------------------------
-  hacash.exe       Fullnode
-  hacash.config.ini  Wallet + [server] RPC port 8080
+  A compatible mining node or a payout pool is required.
 
 Default connect: 127.0.0.1:8080
 

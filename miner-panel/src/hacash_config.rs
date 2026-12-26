@@ -10,6 +10,12 @@ static TEMP_FILE_NONCE: AtomicU64 = AtomicU64::new(0);
 use field::{Address, Amount};
 
 pub fn find_hacash_config(work_dir: &Path) -> PathBuf {
+    // The official Full archive carries a distinct template. Never discover
+    // an ancestor's DB8 config for this installation, even on first launch.
+    let official = work_dir.join(crate::db1::CONFIG);
+    if crate::db1::packaged(work_dir) {
+        return official;
+    }
     let candidates = [
         work_dir.join("hacash.config.ini"),
         work_dir.join("..").join("hacash.config.ini"),
@@ -220,6 +226,9 @@ pub fn write_hac_miner_only(
     wallet: &str,
     rpc_port: Option<u16>,
 ) -> std::io::Result<()> {
+    if crate::db1::is_config(path) {
+        return write_db1_reward(path, wallet, rpc_port);
+    }
     let content = ensure_mainnet_node_section(&read_or_empty(path));
     let mut updated = upsert_miner_reward(&content, wallet);
     updated = upsert_section_fields(&updated, "diamondminer", &[("enable", "false")]);
@@ -237,6 +246,52 @@ pub fn write_hac_miner_only(
         );
     }
     write_config(path, &updated)
+}
+
+/// DB1 only accepts its own schema. Use the template once, then preserve all
+/// settings other than the two HAC fields the operator explicitly saves.
+fn write_db1_reward(path: &Path, wallet: &str, rpc_port: Option<u16>) -> io::Result<()> {
+    if rpc_port.is_none() {
+        return Ok(()); // A pool does not control this local node.
+    }
+    let invalid = |msg| io::Error::new(io::ErrorKind::InvalidInput, msg);
+    if rpc_port != Some(8080) || validate_wallet(wallet).is_err() {
+        return Err(invalid(
+            "DB1 requires a public HAC address and local port 8080.",
+        ));
+    }
+    let source = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            std::fs::read_to_string(path.with_file_name(crate::db1::TEMPLATE))?
+        }
+        Err(e) => return Err(e),
+    };
+    let key = |section, name| read_section_key(&source, section, name);
+    if !matches!(
+        key("engine", "data_dir").as_str(),
+        "./hacash_mainnet_db1" | "hacash_mainnet_db1"
+    ) || key("server", "listen_ip") != "127.0.0.1"
+        || key("server", "listen_port") != "8080"
+        || key("server", "enable") != "true"
+        || !matches!(key("server", "debug_routes").as_str(), "" | "false")
+        || key("mint", "chain_id") != "0"
+        || key("p2p", "boot_nodes").is_empty()
+    {
+        return Err(invalid(
+            "Check hacash-db1.ini against hacash-db1.ini.example. Existing settings were preserved.",
+        ));
+    }
+    if path.is_file() && key("miner", "enable") == "true" && key("miner", "reward") == wallet.trim()
+    {
+        return Ok(());
+    }
+    let changed = upsert_section_fields(
+        &source,
+        "miner",
+        &[("enable", "true"), ("reward", wallet.trim())],
+    );
+    atomic_write_private(path, &changed)
 }
 
 fn read_or_empty(path: &Path) -> String {
@@ -489,6 +544,59 @@ fn upsert_miner_reward(content: &str, wallet: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn db1_only_seeds_its_own_ini_and_preserves_existing_operator_settings() {
+        let dir = std::env::temp_dir().join(format!("hacash-db1-panel-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let old_ini = dir.join("hacash.config.ini");
+        let example = dir.join(crate::db1::TEMPLATE);
+        let template = include_str!("../../mainnet-configs/hacash-db1.ini.example");
+        std::fs::write(&old_ini, "legacy settings").unwrap();
+        std::fs::write(&example, template).unwrap();
+        let selected = find_hacash_config(&dir);
+        assert_eq!(selected, dir.join(crate::db1::CONFIG));
+        assert_eq!(
+            crate::platform::find_fullnode(&dir),
+            crate::db1::binary(&dir)
+        );
+        assert!(!selected.exists());
+        let address = Address::create_privakey([43; 20]).to_readable();
+        write_hac_miner_only(&selected, &address, Some(8080)).unwrap();
+        let first = std::fs::read_to_string(&selected).unwrap();
+        assert_eq!(read_section_key(&first, "miner", "enable"), "true");
+        assert_eq!(read_section_key(&first, "miner", "reward"), address);
+        assert_eq!(read_section_key(&first, "diamond_miner", "enable"), "false");
+        assert_eq!(read_section_key(&first, "p2p", "listen_port"), "0");
+        assert!(!first.contains("[node]") && !first.contains("[diamondminer]"));
+        let custom = first.replace("[miner]", "[miner]\nmessage = my rig");
+        std::fs::write(&selected, &custom).unwrap();
+        std::fs::remove_file(&example).unwrap();
+        write_hac_miner_only(&selected, &address, Some(8080)).unwrap();
+        write_hac_miner_only(&selected, "unused", None).unwrap();
+        assert_eq!(std::fs::read_to_string(&selected).unwrap(), custom);
+        let other = Address::create_privakey([44; 20]).to_readable();
+        write_hac_miner_only(&selected, &other, Some(8080)).unwrap();
+        assert_eq!(read_reward_wallet(&selected), other);
+        assert!(
+            std::fs::read_to_string(&selected)
+                .unwrap()
+                .contains("message = my rig")
+        );
+        std::fs::write(&selected, "legacy settings").unwrap();
+        assert!(write_hac_miner_only(&selected, &other, Some(8080)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&old_ini).unwrap(),
+            "legacy settings"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&selected).unwrap(),
+            "legacy settings"
+        );
+        std::fs::remove_file(old_ini).unwrap();
+        std::fs::remove_file(selected).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn reward_requires_a_public_user_address_and_never_echoes_bad_input() {

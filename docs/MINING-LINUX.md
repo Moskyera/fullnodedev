@@ -26,8 +26,15 @@ Download one of the Linux x86_64 archives from GitHub Releases:
 
 | Archive | Use it when |
 |---|---|
-| `hacash-miner-full-linux-x86_64*.tar.gz` | New PC; includes fullnode |
-| `hacash-miner-only-linux-x86_64*.tar.gz` | A fullnode already runs on port 8080 |
+| `hacash-miner-full-linux-x86_64*.tar.gz` | Solo HAC using the bundled Hacash 1.4.1 DB1 node |
+| `hacash-miner-only-linux-x86_64*.tar.gz` | A compatible pool or an existing mining node |
+
+Use a new folder. For solo HAC, select the local node and enter your own public
+reward address starting with **1**. Leave port 8080 free for the node. The
+panel uses `hacash-db1.ini` and synchronous database writes. Allow time for
+initial sync and verify the current tip before mining. Never copy a DB8 data
+folder or paste a private key into the panel. Local HACD bidding is disabled
+for this DB1 profile. Use a compatible remote diamond mining node for HACD.
 
 Download the matching `.sha256` file and verify the archive before extraction:
 

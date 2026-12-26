@@ -24,10 +24,9 @@ $mainnetConfigs = Join-Path $Root "mainnet-configs"
 # Templates the docs tell operators to copy. Missing ones must fail the build,
 # not ship a package that points at files the user never received.
 $requiredMainnetConfigs = @(
-    "hacash.config.mainnet.ini",
+    "hacash-db1.ini.example",
     "poworker.mainnet.ini",
-    "diaworker.mainnet.ini",
-    "MAINNET-DIAMOND.md"
+    "diaworker.mainnet.ini"
 )
 $requiredKernels = @(
     "aes_helper.cl", "blake.cl", "bmw.cl", "cubehash.cl", "echo.cl",
@@ -74,7 +73,7 @@ foreach ($name in $requiredMainnetConfigs) {
 # user who copies it as instructed would pay every block reward to whoever owns
 # that address, permanently and with no error. Only a commented placeholder is
 # allowed, so the node fails loudly until the operator supplies their own.
-foreach ($template in @(Get-ChildItem -LiteralPath $mainnetConfigs -Filter "*.ini" -File)) {
+foreach ($template in @(Get-ChildItem -LiteralPath $mainnetConfigs -Filter "*.ini*" -File)) {
     $offending = @(
         Get-Content -LiteralPath $template.FullName |
             Where-Object { $_ -match '^\s*(reward|bid_password)\s*=\s*\S' }
@@ -94,7 +93,7 @@ $minerOnlyExes = @(
 )
 # Optional public pool binary (all-in-one panel host)
 $optionalExes = @("hac-pool.exe")
-$fullExes = @("hacash.exe") + $minerOnlyExes
+$fullExes = @("fullnode.exe") + $minerOnlyExes
 
 foreach ($e in $fullExes) {
     if (-not (Test-Path (Join-Path $Release $e))) {
@@ -150,8 +149,8 @@ function Copy-MainnetConfigs {
 
     $dest = Join-Path $Stage "mainnet-configs"
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
-    Get-ChildItem -LiteralPath $mainnetConfigs -File | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination $dest -Force
+    foreach ($name in $requiredMainnetConfigs) {
+        Copy-Item -LiteralPath (Join-Path $mainnetConfigs $name) -Destination $dest
     }
 
     foreach ($name in $requiredMainnetConfigs) {
@@ -202,6 +201,9 @@ function Pack-Flavor {
     Copy-Logo $Stage
     Copy-MiningAssets $Stage
     Copy-MainnetConfigs $Stage
+    if ($Exes -contains "fullnode.exe") {
+        Copy-Item -LiteralPath (Join-Path $mainnetConfigs "hacash-db1.ini.example") -Destination $Stage
+    }
 
     foreach ($f in $Extras) {
         $src = Join-Path $Root $f

@@ -182,7 +182,7 @@ impl MinerApp {
 
         // Diamond bidding spends real HAC from the node's account, so it is a
         // step of its own rather than a knob inside another card.
-        if self.mining_kind == MiningKind::Hacd {
+        if self.mining_kind == MiningKind::Hacd && !self.official_full() {
             theme::step_card(ui, 5, t.step_bid_title, t.bid_hint, |ui| {
                 self.bid_fields(ui)
             });
@@ -241,6 +241,21 @@ impl MinerApp {
         let hacd = self.mining_kind == MiningKind::Hacd;
         let solo = self.connect_mode == ConnectMode::Solo;
         let solo_available = self.fullnode_present;
+        if self.official_full() {
+            if hacd {
+                theme::note(ui, theme::colors::GOLD, self.db1_diamond_notice());
+            } else if solo {
+                theme::note(
+                    ui,
+                    theme::colors::ACCENT,
+                    if self.lang == crate::Lang::El {
+                        "Hacash 1.4.1 · DB1 · hacash-db1.ini · 127.0.0.1:8080. Αν αλλάξεις διεύθυνση ανταμοιβής, επανεκκίνησε τον κόμβο."
+                    } else {
+                        "Hacash 1.4.1 · DB1 · hacash-db1.ini · 127.0.0.1:8080. Restart the node after changing the reward address."
+                    },
+                );
+            }
+        }
         let (solo_title, solo_sub, pool_title, pool_sub) = if hacd {
             (
                 t.connect_hacd_local_title,
@@ -271,7 +286,7 @@ impl MinerApp {
                         t.connect_solo_unavailable
                     },
                     selected: solo,
-                    enabled: solo_available,
+                    enabled: solo_available && !(hacd && self.official_full()),
                 },
             );
             if !solo_available {
@@ -664,14 +679,23 @@ impl MinerApp {
             },
         );
 
-        theme::step_card(ui, 3, t.dash_detail_wallet, "hacash.config.ini", |ui| {
+        let config = if self.managed_db1() {
+            crate::db1::CONFIG
+        } else if self.official_full() && self.mining_kind == MiningKind::Hac {
+            "poworker.config.ini"
+        } else if self.official_full() {
+            "diaworker.config.ini"
+        } else {
+            "hacash.config.ini"
+        };
+        theme::step_card(ui, 3, t.dash_detail_wallet, config, |ui| {
             let w = col_width(ui);
             self.wallet_field(ui, w);
         });
 
         // HACD diamond mining also needs the bid account password; without it
         // Start would dead-end. Ask for it here instead of hiding it in Advanced.
-        if self.mining_kind == MiningKind::Hacd {
+        if self.mining_kind == MiningKind::Hacd && !self.official_full() {
             theme::step_card(
                 ui,
                 4,

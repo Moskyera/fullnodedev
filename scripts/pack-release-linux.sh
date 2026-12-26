@@ -24,7 +24,7 @@ case "$(uname -m)" in
 esac
 
 common_binaries=(poworker poworker-cpu diaworker list_opencl diagnose_opencl miner-panel)
-full_binaries=(hacash "${common_binaries[@]}")
+full_binaries=(fullnode "${common_binaries[@]}")
 
 for binary in "${full_binaries[@]}"; do
   if [[ ! -f "$RELEASE/$binary" ]]; then
@@ -94,9 +94,9 @@ pack_flavor() {
   copy_common_files "$stage"
 
   if [[ "$flavor" == "full" ]]; then
-    cp "$ROOT/mainnet-configs/hacash.config.mainnet.ini" "$stage/hacash.config.ini.example"
+    cp "$ROOT/mainnet-configs/hacash-db1.ini.example" "$stage/hacash-db1.ini.example"
     cp -f "$ROOT/README-LINUX-RELEASE.txt" "$stage/README-LINUX.txt"
-    chmod u+x "$stage/hacash"
+    chmod u+x "$stage/fullnode"
   else
     cp -f "$ROOT/README-LINUX-MINER-ONLY.txt" "$stage/README-LINUX.txt"
   fi

@@ -105,6 +105,9 @@ pub fn find_worker(work_dir: &Path, stem: &str) -> PathBuf {
 }
 
 pub fn find_fullnode(work_dir: &Path) -> PathBuf {
+    if crate::db1::packaged(work_dir) {
+        return crate::db1::binary(work_dir);
+    }
     find_binary(work_dir, &fullnode_names())
 }
 
